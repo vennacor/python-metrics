@@ -1,0 +1,38 @@
+[project]
+name = "vennacor-metrics"
+version = "0.1.0"
+description = "Prometheus metrics for Python, shared across every process through Redis"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
+requires-python = ">=3.11"
+dependencies = ["redis>=5"]
+
+[project.urls]
+Source = "https://github.com/vennacor/python-metrics"
+
+[project.optional-dependencies]
+celery = ["celery>=5.4"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "celery[redis]>=5.4",
+    "pytest-asyncio>=1.5.0",
+    "requests>=2.34.2",
+    "httpx>=0.28.1",
+    "prometheus-client>=0.26.0",
+    "opentelemetry-api>=1.46.1",
+    "mypy>=2.4.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+ignore_missing_imports = true

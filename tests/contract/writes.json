@@ -1,0 +1,301 @@
+[
+  {
+    "name": "counter_without_labels",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": []},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {}, "value": 0.5}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_jobs_total"],
+      "{metrics:}series:app_jobs_total": {"[]": 1700000000},
+      "{metrics:}:counter:app_jobs_total": {
+        "__meta": {"name": "app_jobs_total", "help": "Jobs", "type": "counter", "labelNames": []},
+        "[]": "1.5"
+      }
+    }
+  },
+  {
+    "name": "counter_default_labels",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {"environment": "testing"}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["queue"]},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "a"}, "value": 1}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_jobs_total"],
+      "{metrics:}series:app_jobs_total": {"[\"a\",\"testing\"]": 1700000000},
+      "{metrics:}:counter:app_jobs_total": {
+        "__meta": {"name": "app_jobs_total", "help": "Jobs", "type": "counter", "labelNames": ["queue", "environment"]},
+        "[\"a\",\"testing\"]": "1"
+      }
+    }
+  },
+  {
+    "name": "counter_label_text",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "texts_total", "help": "Back\\slash\nline", "labels": ["text"]},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "a/b"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "\""}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "\\"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "\n"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "é"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "日本"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "😀"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "\u007f"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "<>&"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "\t\b\f\r\u0001\u001f"}, "value": 1}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_texts_total"],
+      "{metrics:}series:app_texts_total": {
+        "[\"a\\/b\"]": 1700000000,
+        "[\"\\\"\"]": 1700000000,
+        "[\"\\\\\"]": 1700000000,
+        "[\"\\n\"]": 1700000000,
+        "[\"\\u00e9\"]": 1700000000,
+        "[\"\\u65e5\\u672c\"]": 1700000000,
+        "[\"\\ud83d\\ude00\"]": 1700000000,
+        "[\"\u007f\"]": 1700000000,
+        "[\"<>&\"]": 1700000000,
+        "[\"\\t\\b\\f\\r\\u0001\\u001f\"]": 1700000000
+      },
+      "{metrics:}:counter:app_texts_total": {
+        "__meta": {"name": "app_texts_total", "help": "Back\\\\slash\\nline", "type": "counter", "labelNames": ["text"]},
+        "[\"a\\/b\"]": "1",
+        "[\"\\\"\"]": "1",
+        "[\"\\\\\"]": "1",
+        "[\"\\n\"]": "1",
+        "[\"\\u00e9\"]": "1",
+        "[\"\\u65e5\\u672c\"]": "1",
+        "[\"\\ud83d\\ude00\"]": "1",
+        "[\"\u007f\"]": "1",
+        "[\"<>&\"]": "1",
+        "[\"\\t\\b\\f\\r\\u0001\\u001f\"]": "1"
+      }
+    }
+  },
+  {
+    "name": "counter_label_over_200",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "texts_total", "help": "Texts", "labels": ["text"]},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀 and more"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀 and other text"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "texts_total", "labels": {"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae\u0301 and more"}, "value": 1}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_texts_total"],
+      "{metrics:}series:app_texts_total": {
+        "[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ud83d\\ude00\"]": 1700000000,
+        "[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae\"]": 1700000000
+      },
+      "{metrics:}:counter:app_texts_total": {
+        "__meta": {"name": "app_texts_total", "help": "Texts", "type": "counter", "labelNames": ["text"]},
+        "[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ud83d\\ude00\"]": "2",
+        "[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae\"]": "1"
+      }
+    }
+  },
+  {
+    "name": "counter_existing_series",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [
+      ["SADD", "{metrics:}counter_METRIC_KEYS", "{metrics:}:counter:app_jobs_total"],
+      ["ZADD", "{metrics:}series:app_jobs_total", "1600000000", "[\"a\"]", "1600000000", "[\"b\"]"],
+      ["HSET", "{metrics:}:counter:app_jobs_total", "__meta", "{\"name\":\"app_jobs_total\",\"help\":\"Jobs\",\"type\":\"counter\",\"labelNames\":[\"queue\"]}", "[\"a\"]", "2", "[\"b\"]", "5"]
+    ],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["queue"]},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "a"}, "value": 1}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_jobs_total"],
+      "{metrics:}series:app_jobs_total": {"[\"a\"]": 1700000000, "[\"b\"]": 1600000000},
+      "{metrics:}:counter:app_jobs_total": {
+        "__meta": {"name": "app_jobs_total", "help": "Jobs", "type": "counter", "labelNames": ["queue"]},
+        "[\"a\"]": "3",
+        "[\"b\"]": "5"
+      }
+    }
+  },
+  {
+    "name": "histogram_whole_bounds",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "histogram", "name": "wait_seconds", "help": "Wait", "labels": [], "buckets": [0.5, 1, 2.5]},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {}, "value": 0.9},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {}, "value": 1},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {}, "value": 3}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}histogram_METRIC_KEYS": ["{metrics:}:histogram:app_wait_seconds"],
+      "{metrics:}series:app_wait_seconds": {"[]": 1700000000},
+      "{metrics:}:histogram:app_wait_seconds": {
+        "__meta": {"name": "app_wait_seconds", "help": "Wait", "type": "histogram", "labelNames": [], "buckets": [0.5, 1, 2.5]},
+        "{\"b\":1,\"labelValues\":[]}": "2",
+        "{\"b\":\"+Inf\",\"labelValues\":[]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[]}": "4.9"
+      }
+    }
+  },
+  {
+    "name": "histogram_exponent_bounds",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "histogram", "name": "size", "help": "Size", "labels": ["kind"], "buckets": [1.0e-7, 1, 1.0e+25]},
+      {"writer": 1, "op": "observe", "name": "size", "labels": {"kind": "small"}, "value": 1.0e-7},
+      {"writer": 1, "op": "observe", "name": "size", "labels": {"kind": "large"}, "value": 1.0e+25},
+      {"writer": 1, "op": "observe", "name": "size", "labels": {"kind": "huge"}, "value": 2.0e+25}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}histogram_METRIC_KEYS": ["{metrics:}:histogram:app_size"],
+      "{metrics:}series:app_size": {"[\"small\"]": 1700000000, "[\"large\"]": 1700000000, "[\"huge\"]": 1700000000},
+      "{metrics:}:histogram:app_size": {
+        "__meta": {"name": "app_size", "help": "Size", "type": "histogram", "labelNames": ["kind"], "buckets": [1.0e-7, 1, 1.0e+25]},
+        "{\"b\":1.0e-7,\"labelValues\":[\"small\"]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[\"small\"]}": "0.0000001",
+        "{\"b\":1.0e+25,\"labelValues\":[\"large\"]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[\"large\"]}": "10000000000000000000000000",
+        "{\"b\":\"+Inf\",\"labelValues\":[\"huge\"]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[\"huge\"]}": "20000000000000000000000000"
+      }
+    }
+  },
+  {
+    "name": "histogram_labels",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {"environment": "testing"}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "histogram", "name": "wait_seconds", "help": "Wait", "labels": ["queue"], "buckets": [1, 5]},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {"queue": "a"}, "value": 0.5},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {"queue": "a"}, "value": 2},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {"queue": "b"}, "value": 10}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}histogram_METRIC_KEYS": ["{metrics:}:histogram:app_wait_seconds"],
+      "{metrics:}series:app_wait_seconds": {"[\"a\",\"testing\"]": 1700000000, "[\"b\",\"testing\"]": 1700000000},
+      "{metrics:}:histogram:app_wait_seconds": {
+        "__meta": {"name": "app_wait_seconds", "help": "Wait", "type": "histogram", "labelNames": ["queue", "environment"], "buckets": [1, 5]},
+        "{\"b\":1,\"labelValues\":[\"a\",\"testing\"]}": "1",
+        "{\"b\":5,\"labelValues\":[\"a\",\"testing\"]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[\"a\",\"testing\"]}": "2.5",
+        "{\"b\":\"+Inf\",\"labelValues\":[\"b\",\"testing\"]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[\"b\",\"testing\"]}": "10"
+      }
+    }
+  },
+  {
+    "name": "conflict_in_process",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["queue"]},
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["job"], "refused": true},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "a"}, "value": 1}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_jobs_total"],
+      "{metrics:}series:app_jobs_total": {"[\"a\"]": 1700000000},
+      "{metrics:}:counter:app_jobs_total": {
+        "__meta": {"name": "app_jobs_total", "help": "Jobs", "type": "counter", "labelNames": ["queue"]},
+        "[\"a\"]": "1"
+      }
+    }
+  },
+  {
+    "name": "conflict_across_writers",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["queue"]},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "a"}, "value": 1},
+      {"writer": 2, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["job"]},
+      {"writer": 2, "op": "inc", "name": "jobs_total", "labels": {"job": "a"}, "value": 1, "refused": true},
+      {"writer": 1, "op": "histogram", "name": "wait_seconds", "help": "Wait", "labels": [], "buckets": [1, 5]},
+      {"writer": 1, "op": "observe", "name": "wait_seconds", "labels": {}, "value": 3},
+      {"writer": 2, "op": "histogram", "name": "wait_seconds", "help": "Wait", "labels": [], "buckets": [1, 6]},
+      {"writer": 2, "op": "observe", "name": "wait_seconds", "labels": {}, "value": 3, "refused": true}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_jobs_total"],
+      "{metrics:}series:app_jobs_total": {"[\"a\"]": 1700000000},
+      "{metrics:}:counter:app_jobs_total": {
+        "__meta": {"name": "app_jobs_total", "help": "Jobs", "type": "counter", "labelNames": ["queue"]},
+        "[\"a\"]": "1"
+      },
+      "{metrics:}histogram_METRIC_KEYS": ["{metrics:}:histogram:app_wait_seconds"],
+      "{metrics:}series:app_wait_seconds": {"[]": 1700000000},
+      "{metrics:}:histogram:app_wait_seconds": {
+        "__meta": {"name": "app_wait_seconds", "help": "Wait", "type": "histogram", "labelNames": [], "buckets": [1, 5]},
+        "{\"b\":5,\"labelValues\":[]}": "1",
+        "{\"b\":\"sum\",\"labelValues\":[]}": "3"
+      }
+    }
+  },
+  {
+    "name": "series_limit",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 2},
+    "now": 1700000000,
+    "before": [],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": ["queue"]},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "a"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "b"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "c"}, "value": 1, "refused": true},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "a"}, "value": 1},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {"queue": "b"}, "value": 1}
+    ],
+    "store": {
+      "{metrics:}layout": "1",
+      "{metrics:}counter_METRIC_KEYS": ["{metrics:}:counter:app_jobs_total"],
+      "{metrics:}series:app_jobs_total": {"[\"a\"]": 1700000000, "[\"b\"]": 1700000000},
+      "{metrics:}:counter:app_jobs_total": {
+        "__meta": {"name": "app_jobs_total", "help": "Jobs", "type": "counter", "labelNames": ["queue"]},
+        "[\"a\"]": "2",
+        "[\"b\"]": "2"
+      }
+    }
+  },
+  {
+    "name": "unknown_layout",
+    "settings": {"namespace": "app", "prefix": "metrics:", "default_labels": {}, "max_series": 1000},
+    "now": 1700000000,
+    "before": [["SET", "{metrics:}layout", "2"]],
+    "steps": [
+      {"writer": 1, "op": "counter", "name": "jobs_total", "help": "Jobs", "labels": []},
+      {"writer": 1, "op": "inc", "name": "jobs_total", "labels": {}, "value": 1, "refused": true}
+    ],
+    "store": {
+      "{metrics:}layout": "2"
+    }
+  }
+]
