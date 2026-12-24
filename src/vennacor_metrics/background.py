@@ -14,10 +14,14 @@ class BackgroundWriter:
 
     def reset(self):
         self.slots = BoundedSemaphore(16)
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vennacor-metrics")
+        self.executor = self._new_executor()
+
+    @staticmethod
+    def _new_executor():
+        return ThreadPoolExecutor(max_workers=1, thread_name_prefix="vennacor-metrics")
 
     def submit(self, writes, write=None) -> list:
-        metrics, slots = self.metrics, self.slots
+        metrics, slots, executor = self.metrics, self.slots, self.executor
         if not slots.acquire(blocking=False):
             self._drop(writes, "asgi_overload", "ASGI metrics queue is full; dropping a batch.")
             return []
@@ -35,10 +39,12 @@ class BackgroundWriter:
                 slots.release()
 
         try:
-            self.executor.submit(run)
+            executor.submit(run)
         except RuntimeError:
-            # A failed thread start leaves the batch queued for a later worker.
+            # A failed thread start leaves the batch queued, so claim it and discard that queue.
             if claim.acquire(blocking=False):
+                if self.executor is executor and not executor._shutdown:
+                    self.executor = self._new_executor()
                 slots.release()
                 self._drop(writes, "asgi_shutdown", "ASGI metrics worker is shutting down; dropping a batch.")
         return []

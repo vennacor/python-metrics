@@ -6,7 +6,9 @@ import sys
 import textwrap
 import threading
 import time
+import weakref
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Thread, get_ident
@@ -34,6 +36,10 @@ def drain(registry):
 
 def free_slots(registry):
     return registry.background.slots._value
+
+
+def fail_to_start(thread):
+    raise RuntimeError("can't start new thread")
 
 
 @contextmanager
@@ -126,10 +132,13 @@ def test_busy_worker_accepts_a_bounded_backlog(registry):
 
 def test_shut_down_worker_drops_and_counts(registry, caplog):
     registry.counter("a_total", "A")
-    registry.background.executor.shutdown()
-    with registry.buffered(background=True):
-        registry.inc("a_total")
-    assert registry.guard.pending["asgi_overload"] == 1
+    executor = registry.background.executor
+    executor.shutdown()
+    for _ in range(2):
+        with registry.buffered(background=True):
+            registry.inc("a_total")
+    assert registry.background.executor is executor
+    assert registry.guard.pending["asgi_overload"] == 2
     assert free_slots(registry) == SLOTS
     assert "shutting down" in caplog.text
 
@@ -138,11 +147,8 @@ def test_worker_that_cannot_start_never_writes_the_dropped_batch(registry, monke
     registry.counter("lost_total", "Lost")
     registry.counter("kept_total", "Kept")
 
-    def fail(thread):
-        raise RuntimeError("can't start new thread")
-
     with monkeypatch.context() as patch:
-        patch.setattr(threading.Thread, "start", fail)
+        patch.setattr(threading.Thread, "start", fail_to_start)
         with registry.buffered(background=True):
             registry.inc("lost_total")
     assert registry.guard.pending["asgi_overload"] == 1
@@ -154,6 +160,80 @@ def test_worker_that_cannot_start_never_writes_the_dropped_batch(registry, monke
     output = registry.render()
     assert "app_kept_total 1\n" in output
     assert "app_lost_total" not in output
+    assert free_slots(registry) == SLOTS
+
+
+def test_batches_dropped_while_no_worker_can_start_are_freed(registry, monkeypatch):
+    class Hook:
+        def __call__(self, rows):
+            raise AssertionError("a dropped batch was written")
+
+    registry.counter("a_total", "A")
+    hooks = []
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_to_start)
+        for _ in range(100):
+            hook = Hook()
+            hooks.append(weakref.ref(hook))
+            with registry.buffered(background=True, write=hook):
+                registry.inc("a_total")
+    del hook
+    assert not [ref for ref in hooks if ref() is not None]
+    assert registry.guard.pending["asgi_overload"] == 100
+    assert free_slots(registry) == SLOTS
+
+    for _ in range(2):
+        with registry.buffered(background=True):
+            registry.inc("a_total")
+    drain(registry)
+    output = registry.render()
+    assert "app_a_total 2\n" in output
+    assert 'app_metrics_dropped_writes_total{reason="asgi_overload"} 100\n' in output
+    assert free_slots(registry) == SLOTS
+
+
+@pytest.mark.parametrize("worker_runs_first", [False, True])
+def test_worker_started_by_another_batch_after_a_failed_start(registry, monkeypatch, worker_runs_first):
+    registry.counter("events_total", "Events", ["batch"])
+    submit, start = ThreadPoolExecutor.submit, threading.Thread.start
+    first = registry.background.executor
+    workers = []
+
+    def record(batch):
+        with registry.buffered(background=True):
+            registry.inc("events_total", batch=batch)
+
+    def interrupted(executor, fn):
+        try:
+            return submit(executor, fn)
+        except RuntimeError:
+            patch.undo()
+            with monkeypatch.context() as inner:
+                if not worker_runs_first:
+                    inner.setattr(threading.Thread, "start", lambda thread: workers.append(thread))
+                record("second")
+            if worker_runs_first:
+                drain(registry)
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_to_start)
+        patch.setattr(ThreadPoolExecutor, "submit", interrupted)
+        record("first")
+
+    assert (registry.background.executor is first) == worker_runs_first
+    del first
+    for worker in workers:
+        start(worker)
+        worker.join(5)
+        assert not worker.is_alive()
+    record("third")
+    drain(registry)
+    output = registry.render()
+    assert 'app_events_total{batch="second"} 1\n' in output
+    assert 'app_events_total{batch="third"} 1\n' in output
+    assert ('app_events_total{batch="first"} 1\n' in output) == worker_runs_first
+    assert ('reason="asgi_overload"} 1\n' in output) != worker_runs_first
     assert free_slots(registry) == SLOTS
 
 
@@ -271,6 +351,34 @@ def test_write_after_the_buffer_closed(registry, background):
         context.run(registry.inc, "late_total")
         drain(registry)
         assert f"app_late_total {total}\n" in registry.render()
+
+
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("failure", [None, KeyError("body")])
+def test_scope_closed_in_another_context(registry, background, failure):
+    registry.counter("a_total", "A")
+
+    def dependency():
+        with registry.buffered(background=background):
+            registry.inc("a_total")
+            yield
+
+    generator = dependency()
+    opened = contextvars.copy_context()
+    opened.run(next, generator)
+    closing = contextvars.copy_context()
+    if failure:
+        with pytest.raises(KeyError) as raised:
+            closing.run(generator.throw, failure)
+        assert raised.value is failure
+    else:
+        closing.run(next, generator, None)
+    drain(registry)
+    assert "app_a_total 1\n" in registry.render()
+
+    opened.run(registry.inc, "a_total")
+    drain(registry)
+    assert "app_a_total 2\n" in registry.render()
 
 
 def test_late_write_raises_only_when_strict(registry):

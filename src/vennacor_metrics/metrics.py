@@ -544,7 +544,8 @@ class Metrics:
         try:
             yield buffer
         finally:
-            self._buffer.reset(token)
+            with contextlib.suppress(ValueError):
+                self._buffer.reset(token)
             self._close(buffer)
 
     def flush(self) -> None:
