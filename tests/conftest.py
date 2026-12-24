@@ -1,11 +1,11 @@
 import os
 
 import pytest
-from celery import Celery
+from celery import Celery, signals
 from redis.cluster import RedisCluster
 from redis.sentinel import Sentinel
 
-from vennacor_metrics import Metrics, celery
+from vennacor_metrics import Metrics, celery, process
 
 REDIS = os.environ.get("REDIS_URL", "redis://127.0.0.1:6390")
 
@@ -88,3 +88,19 @@ def scrape():
 def metrics_fake():
     with metrics.fake() as fake:
         yield fake
+
+
+@pytest.fixture
+def unowned_process(monkeypatch):
+    for signal in (signals.worker_process_init, signals.worker_ready, signals.beat_init, signals.task_prerun,
+                   signals.worker_process_shutdown, signals.worker_shutdown):
+        monkeypatch.setattr(signal, "receivers", [])
+    monkeypatch.setattr(process, "_metrics", None)
+    monkeypatch.setattr(process, "_options", None)
+    process._after_fork()
+    yield
+    process._stop.set()
+    if process._thread:
+        process._thread.join(timeout=5)
+        assert not process._thread.is_alive()
+    process._after_fork()
