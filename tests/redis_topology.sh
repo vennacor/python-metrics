@@ -36,4 +36,4 @@ esac
 
 run redis-server --version
 uv run python -c 'import redis; print("redis-py", redis.__version__)'
-uv run pytest tests/test_{recording,info,render,maintenance,redis,exemplars,contract}.py
+uv run pytest tests/test_{recording,background,info,render,maintenance,redis,exemplars,contract}.py

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import wraps
-from threading import Lock
+from threading import Lock, RLock
 from typing import Any, SupportsFloat
 from weakref import WeakSet
 
@@ -22,6 +22,7 @@ import redis
 
 from . import exemplars as exemplar_capture
 from . import exposition
+from .background import BackgroundWriter
 from .definition import NAME, Definition, MetricsError, cast
 from .options import NO_ENTRIES, REDIS_URL, SERIES_LIMITS, Options
 from .storage import TYPES, Storage
@@ -158,16 +159,29 @@ class Writer:
 
 class Buffer:
     MAX = 1000
+    instances: WeakSet[Buffer] = WeakSet()
 
     def __init__(self, metrics, write=None):
         self.metrics = metrics
         self.write = write or metrics.writer.write
+        self.closed = False
+        self.reset()
+        self.instances.add(self)
+
+    def reset(self):
         self.pending = []
         self.totals = {}
         self.observations = []
         self.count = 0
+        # Reentrant: a signal handler can record while its own thread holds it.
+        self.lock = RLock()
 
     def add(self, d, labels, value, command, *extra):
+        with self.lock:
+            writes = self._add(d, labels, value, command, *extra)
+        return self.write(writes) if writes else []
+
+    def _add(self, d, labels, value, command, *extra):
         key = (d.schema, labels)
         if command in ("remove", "clear", "init"):
             self.pending.extend(self._rows())
@@ -185,13 +199,13 @@ class Buffer:
             else:
                 delta = row[3] + value
                 if not math.isfinite(delta) or (row[2] is not None and not math.isfinite(row[2] + delta)):
-                    dropped = self.flush()
+                    writes = self._take()
                     self.totals[key] = [d, labels, None, value, 1]
                     self.count = 1
-                    return dropped
+                    return writes
                 row[0], row[3] = d, delta
             row[4] += 1
-        return self.flush() if self.count >= self.MAX else []
+        return self._take() if self.count >= self.MAX else []
 
     def _rows(self):
         writes = [
@@ -202,10 +216,24 @@ class Buffer:
         self.totals, self.observations = {}, []
         return writes
 
-    def flush(self):
+    def _take(self):
         writes = self.pending + self._rows()
         self.pending, self.count = [], 0
+        return writes
+
+    def flush(self):
+        with self.lock:
+            writes = self._take()
         return self.write(writes) if writes else []
+
+
+def _reset_buffers():
+    for buffer in Buffer.instances:
+        buffer.reset()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_buffers)
 
 
 class MetricContext(contextlib.ContextDecorator):
@@ -379,6 +407,7 @@ class Metrics:
         self.gauges = {}
         self.guard = Guard(logger)
         self.writer = Writer(self)
+        self.background = BackgroundWriter(self)
         self._buffer = contextvars.ContextVar("vennacor_metrics_buffer", default=None)
         self._storage = None
         self._fake = None
@@ -509,8 +538,8 @@ class Metrics:
         return Fake(self)
 
     @contextlib.contextmanager
-    def buffered(self, *, write=None):
-        buffer = Buffer(self, write)
+    def buffered(self, *, background: bool = False, write=None):
+        buffer = Buffer(self, (lambda writes: self.background.submit(writes, write)) if background else write)
         token = self._buffer.set(buffer)
         try:
             yield buffer
@@ -520,9 +549,13 @@ class Metrics:
 
     def flush(self) -> None:
         if (buffer := self._buffer.get()) is not None:
-            self._close(buffer)
+            self._flush(buffer)
 
     def _close(self, buffer):
+        buffer.closed = True
+        self._flush(buffer)
+
+    def _flush(self, buffer):
         for e in buffer.flush():
             self._report(e)
 
@@ -645,7 +678,10 @@ class Metrics:
         if command == "observe" and (provider := self.options.exemplars):
             if exemplar := exemplar_capture.capture(provider, value):
                 row += (exemplar,)
-        dropped = buffer.add(*row) if buffer else self.writer.write([(*row, 1)])
+        if buffer:
+            dropped = [*buffer.add(*row), *(buffer.flush() if buffer.closed else ())]
+        else:
+            dropped = self.writer.write([(*row, 1)])
         for error in dropped:
             self._fail(error)
 
