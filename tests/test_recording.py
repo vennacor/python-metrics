@@ -557,9 +557,9 @@ def test_buffer_keeps_conflicting_registries_apart(type, labels, scrape):
     metrics.counter("valid", "Valid")
     getattr(other, type)("c", "C", labels)
     metrics.inc("c", a="x")
-    with metrics.buffered():
+    with metrics.buffered() as buffer:
         metrics.inc("c", a="x")
-        other.inc("c", **{labels[0]: "x"})
+        buffer.add(other.definitions["c"], ("x",), 1, "inc")
         metrics.inc("valid")
 
     output = scrape()
@@ -580,6 +580,23 @@ def test_conflict_does_not_drop_the_rest_of_the_batch(scrape):
     output = scrape()
     assert 'a="x"' not in output
     assert "app_valid 1\n" in output
+
+
+def test_one_shot_bucket_iterables_serve_every_histogram(scrape):
+    registry = fresh(histogram_buckets=iter([1, 2]), buckets={"named": iter([3])})
+    for name in ("first", "second"):
+        registry.histogram(name, "H")
+        registry.observe(name, 0.5)
+    for _ in range(2):
+        registry.histogram("named", "H")
+    registry.observe("named", 0.5)
+    other = fresh(buckets=registry.options.buckets)
+    other.histogram("named", "H")
+    output = scrape()
+    for name in ("first", "second"):
+        assert f'app_{name}_bucket{{le="1"}} 1\n' in output
+        assert f'app_{name}_bucket{{le="2"}} 1\n' in output
+    assert 'app_named_bucket{le="3"} 1\n' in output
 
 
 def test_remove_releases_series_slot_with_default_labels(configure, scrape):

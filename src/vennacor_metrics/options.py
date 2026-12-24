@@ -28,3 +28,6 @@ class Options:
     def __post_init__(self) -> None:
         if self.prefix is None:
             self.prefix = f"{self.namespace}_metrics_"
+        if self.histogram_buckets is not None:
+            self.histogram_buckets = tuple(self.histogram_buckets)
+        self.buckets = {name: tuple(bounds) for name, bounds in self.buckets.items()}
