@@ -13,6 +13,7 @@ METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", 
 _metrics: Metrics | None = None
 _lock = threading.RLock()
 _sending: contextvars.ContextVar = contextvars.ContextVar("vennacor_metrics_sending", default=None)
+_redirecting: contextvars.ContextVar = contextvars.ContextVar("vennacor_metrics_redirecting", default=None)
 
 
 def _after_fork():
@@ -84,10 +85,33 @@ def _instrument_requests():
     if getattr(original, "_vennacor_metrics", False):
         return
 
+    follow = requests.Session.resolve_redirects
+
+    def resolve_redirects(self, *args, **kwargs):
+        hops = follow(self, *args, **kwargs)
+        if _sending.get() is not self:
+            yield from hops
+            return
+        while True:
+            token = _redirecting.set(self)
+            try:
+                hop = next(hops, None)
+            finally:
+                _redirecting.reset(token)
+            if hop is None:
+                return
+            yield hop
+
     def send(self, request, **kwargs):
-        # requests follows a redirect by calling send again on the same session.
-        if _metrics is None or _sending.get() is self:
+        if _metrics is None:
             return original(self, request, **kwargs)
+        if _redirecting.get() is self:
+            # A response hook on the redirect can send requests of its own.
+            token = _redirecting.set(None)
+            try:
+                return original(self, request, **kwargs)
+            finally:
+                _redirecting.reset(token)
         token = _sending.set(self)
         start = time.perf_counter()
         try:
@@ -101,7 +125,7 @@ def _instrument_requests():
         return response
 
     send._vennacor_metrics = True
-    requests.Session.send = send
+    requests.Session.send, requests.Session.resolve_redirects = send, resolve_redirects
 
 
 def _instrument_httpx():

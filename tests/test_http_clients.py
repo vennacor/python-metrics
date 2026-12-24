@@ -47,6 +47,7 @@ def unowned(monkeypatch):
     monkeypatch.setattr(http_clients, "_metrics", None)
     for cls in (requests.Session, httpx.Client, httpx.AsyncClient):
         monkeypatch.setattr(cls, "send", cls.send)
+    monkeypatch.setattr(requests.Session, "resolve_redirects", requests.Session.resolve_redirects)
 
 
 def test_requests(server, scrape):
@@ -97,6 +98,30 @@ def test_redirects_count_as_one_request(get, error, server):
     assert [(name.split("_")[2], labels["host"], labels.get("status")) for _, name, labels, _ in fake.records] == [
         ("request", "localhost", "404"), ("connection", "localhost", None), ("request", "localhost", "200")
     ]
+
+
+@pytest.mark.parametrize("path", ["/ok", "/moved"])
+def test_requests_from_response_hooks_are_counted(path, server):
+    instrument_http_clients(metrics)
+    session = requests.Session()
+
+    def refresh(response, **_):
+        if not response.is_redirect and "127.0.0.1" not in response.url:
+            session.get(server.replace("localhost", "127.0.0.1") + "/moved")
+
+    session.hooks["response"].append(refresh)
+    with metrics.fake() as fake:
+        session.get(f"{server}{path}")
+    assert [labels["host"] for _, _, labels, _ in fake.records] == ["127.0.0.1", "localhost"]
+
+
+def test_redirects_followed_by_the_caller_are_counted(server):
+    instrument_http_clients(metrics)
+    session = requests.Session()
+    with metrics.fake() as fake:
+        response = session.get(f"{server}/moved", allow_redirects=False)
+        list(session.resolve_redirects(response, response.request))
+    assert [labels["status"] for _, _, labels, _ in fake.records] == ["302", "404"]
 
 
 def test_unknown_methods_share_one_label(server, scrape):
