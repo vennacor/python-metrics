@@ -5,9 +5,10 @@ import threading
 import time
 
 import pytest
-from redis import Redis, ResponseError
+from redis import BlockingConnectionPool, Redis, ResponseError
 from redis.backoff import NoBackoff
 from redis.cluster import RedisCluster
+from redis.exceptions import ClusterError, RedisClusterException, TimeoutError, TryAgainError
 from redis.retry import Retry
 from redis.sentinel import MasterNotFoundError
 
@@ -80,7 +81,6 @@ def test_sentinel_failover(scrape):
 
 TIMEOUTS = {"socket_timeout": 0.1, "socket_connect_timeout": 0.1}
 on_cluster = pytest.mark.skipif(os.environ.get("REDIS_TOPOLOGY") != "cluster", reason="requires disposable Cluster")
-plain = pytest.mark.skipif(bool(os.environ.get("REDIS_TOPOLOGY")), reason="requires a single Redis")
 
 
 @contextlib.contextmanager
@@ -119,7 +119,7 @@ def lost_replies(address, marker):
             open_socket.close()
 
 
-def assert_stored_once(registry, caplog):
+def assert_stored_once(registry, caplog, reader=metrics):
     registry.counter("lost_reply_total", "Lost reply")
     registry.histogram("lost_reply_seconds", "Lost reply", buckets=[1])
     for record in (lambda: registry.inc("lost_reply_total"), lambda: registry.observe("lost_reply_seconds", 0.5)):
@@ -131,17 +131,44 @@ def assert_stored_once(registry, caplog):
         assert registry.guard.until["cooldown"] > time.time() + 25
         assert caplog.text.count("Metrics storage failed") == 1
     time.sleep(0.3)
-    stored = {family["name"]: family["series"] for family in metrics.storage().families()}
+    stored = {family["name"]: family["series"] for family in reader.storage().families()}
     assert stored["app_lost_reply_total"] == [([], "1")]
     assert stored["app_lost_reply_seconds"] == [([], [1, 1], "0.5")]
 
 
-@plain
-@pytest.mark.parametrize("options", [{}, {"retry": Retry(NoBackoff(), 3)}, {"retry_on_timeout": True}])
-def test_a_write_whose_reply_is_lost_is_stored_once(options, caplog):
+def single_redis(url):
+    return {"redis_url": url, "redis_client": None}
+
+
+@pytest.mark.parametrize("connect", [
+    lambda url: single_redis(url),
+    lambda url: single_redis(url + "?retry_on_timeout=true"),
+    lambda url: {"redis_client": lambda: Redis.from_url(url, **TIMEOUTS, retry=Retry(NoBackoff(), 3))},
+    lambda url: {"redis_client": lambda: Redis.from_url(url, **TIMEOUTS, retry_on_timeout=True)},
+    lambda url: {"redis_client": lambda: used(Redis(connection_pool=BlockingConnectionPool.from_url(
+        url, **TIMEOUTS, retry=Retry(NoBackoff(), 3))))},
+], ids=["url", "url with retries", "retry", "retry_on_timeout", "blocking pool"])
+def test_a_write_whose_reply_is_lost_is_stored_once(connect, caplog):
     host, port = REDIS.removeprefix("redis://").split(":")
-    with lost_replies((host, int(port)), b"lost_reply") as (proxy, proxy_port):
-        registry = fresh(redis_client=lambda: Redis(host=proxy, port=proxy_port, db=15, **TIMEOUTS, **options))
+    reader = fresh(**single_redis(f"{REDIS}/15"))
+    try:
+        with lost_replies((host, int(port)), b"lost_reply") as (proxy, proxy_port):
+            assert_stored_once(fresh(**connect(f"redis://{proxy}:{proxy_port}/15")), caplog, reader)
+    finally:
+        reader.wipe()
+
+
+def used(client):
+    client.ping()
+    return client
+
+
+@pytest.mark.skipif(os.environ.get("REDIS_TOPOLOGY") != "sentinel", reason="requires disposable Sentinel")
+def test_a_sentinel_write_whose_reply_is_lost_is_stored_once(monkeypatch, caplog):
+    with lost_replies(sentinel().discover_master("mymaster"), b"lost_reply") as proxy:
+        monitor = sentinel()
+        monkeypatch.setattr(monitor, "discover_master", lambda _: proxy)
+        registry = fresh(redis_client=lambda: monitor.master_for("mymaster", **TIMEOUTS, retry=Retry(NoBackoff(), 3)))
         assert_stored_once(registry, caplog)
 
 
@@ -291,3 +318,24 @@ def test_a_write_answered_with_tryagain_is_applied_once(monkeypatch):
         moves.cancel()
     assert not metrics.guard.until
     assert moves.source.hget(metrics.storage().key("counter", "app_again_total"), "[]") == b"1"
+
+
+@on_cluster
+@pytest.mark.parametrize("error, storage_errors", [
+    (TimeoutError("lost"), {"storage_errors": 1}), (ClusterError("TTL exhausted."), {}), (RedisClusterException("no nodes"), {}),
+])
+def test_a_failed_redirect_keeps_the_other_results_and_stops(error, storage_errors, monkeypatch):
+    counter = metrics.counter("redirected_total", "Redirected")
+    sent = []
+
+    def fail(*args):
+        sent.append(args)
+        raise error
+
+    monkeypatch.setattr("redis.client.Pipeline.execute", lambda *_, **__: [1, TryAgainError(), TryAgainError(), 1])
+    monkeypatch.setattr(metrics.storage().redis, "execute_command", fail)
+    metrics.writer.write([(counter, (), 1, "inc", 1)] * 4)
+    assert len(sent) == 1
+    assert metrics.guard.take_pending() == {"redis_unavailable": 2, **storage_errors}
+    assert metrics.guard.until
+    assert metrics.storage().refresh_slots

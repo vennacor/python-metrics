@@ -419,10 +419,10 @@ class Metrics:
     def storage(self):
         if self._storage is None:
             factory = self.options.redis_client
-            client = without_retries(factory()) if factory is not None else redis.Redis.from_url(
+            client = factory() if factory is not None else redis.Redis.from_url(
                 self.options.redis_url, socket_timeout=0.1, socket_connect_timeout=0.1
             )
-            self._storage = Storage(client, self.options.prefix)
+            self._storage = Storage(without_retries(client), self.options.prefix)
         return self._storage
 
     def render(self, *, scope: str | None = None, openmetrics: bool = False, prometheus_client: bool = False) -> str:

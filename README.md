@@ -56,7 +56,7 @@ Create one `Metrics` per app, in a module that every process imports. Serve `met
 
 Pass a function that returns a synchronous client with byte responses, which is the redis-py default. Keep the timeouts short, because writes run in your request.
 
-Use that client for metrics only. vennacor-metrics turns its retries off, because sending a write again after a lost reply can count it twice.
+Use that client for metrics only. vennacor-metrics turns its retries off, for scrapes too, because sending a write again after a lost reply can count it twice.
 
 ```python
 from redis.sentinel import Sentinel

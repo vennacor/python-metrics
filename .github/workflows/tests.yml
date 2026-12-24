@@ -97,9 +97,15 @@ jobs:
       fail-fast: false
       matrix:
         topology: [cluster, sentinel]
+        redis-py: ['5.0.0', '6.4.0', locked]
+    env:
+      UV_NO_SYNC: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: '3.14'
+      - run: uv sync
+      - if: matrix.redis-py != 'locked'
+        run: uv pip install "redis==${{ matrix.redis-py }}"
       - run: bash tests/redis_topology.sh ${{ matrix.topology }}

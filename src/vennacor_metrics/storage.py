@@ -7,7 +7,8 @@ from redis import ResponseError
 from redis.backoff import NoBackoff
 from redis.cluster import RedisCluster
 from redis.exceptions import (
-    AskError, ClusterDownError, ClusterError, ConnectionError, RedisClusterException, TimeoutError, TryAgainError,
+    AskError, ClusterDownError, ClusterError, ConnectionError, RedisClusterException, RedisError, TimeoutError,
+    TryAgainError,
 )
 from redis.retry import Retry
 
@@ -246,8 +247,13 @@ def encode_meta(d):
 
 def without_retries(client):
     retry = Retry(NoBackoff(), 0)
-    client.set_retry(retry)
-    if isinstance(client, RedisCluster):
+    try:
+        client.set_retry(retry)
+    except AttributeError:
+        # BlockingConnectionPool.set_retry fails in older redis-py.
+        for connection in client.connection_pool._connections:
+            connection.retry = retry
+    if hasattr(client, "cluster_error_retry_attempts"):
         # redis-py 5 reads both of these, the second for nodes it connects to later.
         client.cluster_error_retry_attempts = 0
         client.nodes_manager.connection_kwargs["retry"] = retry
@@ -305,17 +311,21 @@ class Storage:
             for command in commands:
                 pipe.execute_command(*command)
             results = pipe.execute(raise_on_error=False)
-            for i, result in enumerate(results):
-                if isinstance(result, (AskError, TryAgainError, ClusterDownError)):
-                    self.refresh_slots = True
-                if isinstance(result, (AskError, TryAgainError)):
-                    try:
-                        results[i] = self.redis.execute_command(*commands[i])
-                    except (ResponseError, ClusterError) as error:
-                        results[i] = error
         except (ConnectionError, TimeoutError, RedisClusterException):
             self.refresh_slots = True
             raise
+        redirected = [i for i, result in enumerate(results) if isinstance(result, (AskError, TryAgainError, ClusterDownError))]
+        self.refresh_slots = bool(redirected)
+        for i in redirected:
+            if isinstance(results[i], ClusterDownError):
+                break
+            try:
+                results[i] = self.redis.execute_command(*commands[i])
+            except RedisError as error:
+                results[i] = error
+                break
+            except RedisClusterException:
+                break
         return results
 
     def key(self, type, name):
