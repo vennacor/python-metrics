@@ -19,6 +19,7 @@ from typing import Any, Literal, Self, SupportsFloat, TypeVar, overload
 from weakref import WeakSet
 
 import redis
+from redis.exceptions import RedisClusterException
 
 from . import exemplars as exemplar_capture
 from . import exposition
@@ -510,7 +511,7 @@ class Metrics:
                 self.guard.count("invalid")
             self._fail(e)
             return
-        for error in self.writer.write([(d, values, 1, "replace", 1)], errors=(redis.RedisError, MetricsError)):
+        for error in self.writer.write([(d, values, 1, "replace", 1)], errors=(redis.RedisError, RedisClusterException, MetricsError)):
             self._fail(error)
 
     def histogram(self, name: str, help: str, labels: Iterable[str] = (), buckets: Iterable[float] | None = None) -> HistogramHandle:

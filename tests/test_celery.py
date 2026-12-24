@@ -157,6 +157,21 @@ def test_backlog_reads_the_broker(scrape):
     assert 100 <= age < 110
 
 
+def test_backlog_age_with_a_key_prefix(monkeypatch, scrape):
+    def connect():
+        return app.connection(transport_options={"global_keyprefix": "shop:"})
+
+    monkeypatch.setattr(current_app, "connection_for_read", connect)
+    with connect() as connection:
+        try:
+            add.apply_async((1, 2), queue="backlog", headers={"metrics_published_at": time.time() - 100}, connection=connection)
+            metrics.collect()
+        finally:
+            connection.default_channel.client.delete("backlog")
+    age = float(scrape().split('app_queue_oldest_pending_job_age_seconds{connection="celery",queue="backlog"} ')[1].split()[0])
+    assert 100 <= age < 110
+
+
 def test_partial_backlog_reports_coverage_and_recovers(monkeypatch, scrape):
     monkeypatch.setattr(celery._options, "queue_backlog", ["healthy", "flaky"])
     connection = MagicMock()
@@ -458,6 +473,12 @@ def test_published_header_is_kept():
     headers = {"metrics_published_at": 1.0}
     signals.before_task_publish.send(sender="t", headers=headers)
     assert headers["metrics_published_at"] == 1.0
+
+
+def test_retry_gets_a_new_published_header():
+    headers = {"metrics_published_at": 1.0, "retries": 1}
+    signals.before_task_publish.send(sender="job", headers=headers)
+    assert abs(headers["metrics_published_at"] - time.time()) < 5
 
 
 def test_published_header_is_added():

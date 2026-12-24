@@ -89,8 +89,8 @@ def connect(metrics, options, on_start=None, on_finish=None) -> None:
 
 
 def _published(headers=None, **_):
-    if headers is not None:
-        headers.setdefault("metrics_published_at", time.time())
+    if headers is not None and (headers.get("retries") or "metrics_published_at" not in headers):
+        headers["metrics_published_at"] = time.time()
 
 
 def _after_fork():
@@ -306,7 +306,8 @@ def _backlog(metrics, options):
 def _oldest_age(channel, queue):
     published = []
     for key in {channel._q_for_pri(queue, p) for p in channel.priority_steps}:
-        raw = channel.client.lindex(key, -1)
+        # kombu's key prefix does not cover LINDEX.
+        raw = channel.client.lindex(f"{channel.global_keyprefix}{key}", -1)
         if raw:
             headers = json.loads(raw).get("headers") or {}
             published.append(headers.get("metrics_published_at", time.time()))

@@ -227,6 +227,8 @@ This times requests made with `requests` and `httpx`, sync and async. Install th
 - `http_client_request_duration_seconds{host,method,status}`
 - `http_client_connection_failures_total{host,method}` counts requests that failed to connect or timed out. They have no duration.
 
+A request that follows redirects is recorded once, with the host it was sent to first, the last status and the total time.
+
 ## Process metrics
 
 ```python
@@ -349,7 +351,7 @@ def show_metrics():
 - Add this middleware last, so that it wraps the others.
 - `/metrics` is a plain `def` route because `render()` blocks on Redis.
 - `route` is the path template. Only FastAPI path operations have one. Everything else counts as `unmatched`, including `/docs`, static files and unknown URLs, so a URL cannot create a series. A mounted sub-app gives its own path, without the mount path.
-- A request that raises counts as status 500, and the exception still reaches the server. If the client disconnects, the status already sent counts, or 499 when no response had started.
+- A request that raises counts as status 500, and the exception still reaches the server. If the client disconnects, the status already sent counts, or 499 when no response had started. FastAPI answers 400 itself when the client leaves while it reads a declared body.
 - The duration ends with the last byte of the response, so it includes streaming and leaves out background tasks. Metrics recorded in a background task are sent when the task ends.
 - FastAPI does not document `effective_route_context`. Without it, a route from `include_router` loses its prefix on recent versions.
 

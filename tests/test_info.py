@@ -1,5 +1,8 @@
+from unittest.mock import Mock
+
 import pytest
 import redis
+from redis.exceptions import RedisClusterException
 
 from vennacor_metrics import MetricsError
 
@@ -41,6 +44,12 @@ def test_refused_info_keeps_the_first_snapshot(scrape, caplog):
     metrics.info("build", "Build information", other="conflict")
     assert 'app_build_info{version="first"} 1' in scrape()
     assert "Metric [build_info] is already defined differently." in caplog.text
+
+
+def test_info_does_not_raise_when_a_cluster_is_unreachable(monkeypatch):
+    monkeypatch.setattr(metrics, "storage", Mock(side_effect=RedisClusterException("down")))
+    metrics.info("build", "Build information", version="1")
+    assert metrics.guard.pending == {"redis_unavailable": 1}
 
 
 def test_info_recovers_dropped_writes(monkeypatch, scrape, caplog):

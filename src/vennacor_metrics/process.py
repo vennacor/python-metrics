@@ -6,7 +6,7 @@ import platform
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +140,7 @@ def web_request() -> Iterator[None]:
 @_logged("heartbeat", "Could not record process heartbeat.")
 def heartbeat(role: str | None = None) -> None:
     global _next_heartbeat
+    due = None
     with _lock:
         if _metrics is None or _stop.is_set() or not _options.heartbeat:
             return
@@ -147,9 +148,14 @@ def heartbeat(role: str | None = None) -> None:
         now = time.monotonic()
         if _role and now >= _next_heartbeat:
             _next_heartbeat = now + _interval(_options, "heartbeat_interval")
-            # A request's buffer could send a worker's heartbeat after shutdown removed it.
-            with _metrics.buffered() if _role == "celery_worker" else nullcontext():
-                _metrics.set(HEARTBEAT, time.time(), process=_metrics.process_id(), role=_role)
+            if _role != "celery_worker":
+                due = _role
+            else:
+                # A request's buffer could send a worker's heartbeat after shutdown removed it.
+                with _metrics.buffered():
+                    _metrics.set(HEARTBEAT, time.time(), process=_metrics.process_id(), role=_role)
+    if due:
+        _metrics.set(HEARTBEAT, time.time(), process=_metrics.process_id(), role=due)
 
 
 @_reported

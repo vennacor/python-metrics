@@ -54,10 +54,10 @@ class Definition:
     @classmethod
     def make(cls, type, namespace, name, help, labels, default_labels, buckets=None, expires=None, **kwargs):
         full = f"{namespace}_{name}" if namespace else name
-        if not NAME.match(name) or not NAME.match(full):
+        if not NAME.fullmatch(name) or not NAME.fullmatch(full):
             raise MetricsError(f"Invalid metric name [{full}].")
         for label in [*labels, *default_labels]:
-            if not LABEL.match(label) or label.startswith("__"):
+            if not LABEL.fullmatch(label) or label.startswith("__"):
                 raise MetricsError(f"Invalid label name [{label}].")
         if len(set(labels)) != len(labels):
             raise MetricsError(f"Metric [{full}] repeats a label.")

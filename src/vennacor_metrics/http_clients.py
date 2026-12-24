@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 import time
@@ -11,6 +12,7 @@ from .metrics import Metrics
 METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
 _metrics: Metrics | None = None
 _lock = threading.RLock()
+_sending: contextvars.ContextVar = contextvars.ContextVar("vennacor_metrics_sending", default=None)
 
 
 def _after_fork():
@@ -83,14 +85,18 @@ def _instrument_requests():
         return
 
     def send(self, request, **kwargs):
-        if _metrics is None:
+        # requests follows a redirect by calling send again on the same session.
+        if _metrics is None or _sending.get() is self:
             return original(self, request, **kwargs)
+        token = _sending.set(self)
         start = time.perf_counter()
         try:
             response = original(self, request, **kwargs)
         except requests.RequestException:
             _failed(request.url, request.method)
             raise
+        finally:
+            _sending.reset(token)
         _observe(request.url, request.method, start, response.status_code)
         return response
 

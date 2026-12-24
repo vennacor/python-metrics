@@ -188,6 +188,29 @@ def test_shutdown_waits_for_a_heartbeat_being_sent(monkeypatch):
     assert not heartbeats()
 
 
+def test_stalled_heartbeat_does_not_block_requests(monkeypatch):
+    enable()
+    process._adopt("web")
+    sending, resume = Event(), Event()
+
+    def stalled(*args, **labels):
+        sending.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(metrics, "set", stalled)
+    sampler = Thread(target=process.heartbeat)
+    sampler.start()
+    assert sending.wait(5)
+    request = Thread(target=process.activity)
+    request.start()
+    request.join(1)
+    blocked = request.is_alive()
+    resume.set()
+    sampler.join(5)
+    request.join(5)
+    assert not blocked
+
+
 def test_buffered_worker_heartbeat_cannot_outlive_shutdown(monkeypatch):
     enable()
     metrics.counter("tasks_total", "Tasks")

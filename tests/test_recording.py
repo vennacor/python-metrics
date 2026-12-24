@@ -890,6 +890,14 @@ def test_invalid_handle_cannot_record_to_dropped_metric(scrape):
     assert "app_dropped 1\n" in scrape()
 
 
+def test_names_cannot_end_in_a_newline(configure):
+    configure(strict=True)
+    with pytest.raises(MetricsError, match="Invalid metric name"):
+        metrics.counter("orders_total\n", "Orders")
+    with pytest.raises(MetricsError, match="Invalid label name"):
+        metrics.counter("orders_total", "Orders", ["channel\n"])
+
+
 def test_options():
     assert Metrics("shop").options.prefix == "shop_metrics_"
     with pytest.raises(TypeError):

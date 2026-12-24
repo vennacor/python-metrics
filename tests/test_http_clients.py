@@ -2,6 +2,7 @@ import asyncio
 import sys
 import threading
 import time
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -18,7 +19,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/slow":
             time.sleep(0.5)
-        self.send_response(404 if self.path == "/missing" else 200)
+        redirect = {"/moved": "/missing", "/gone": "http://127.0.0.1:1/"}.get(self.path)
+        self.send_response(302 if redirect else 404 if self.path == "/missing" else 200)
+        if redirect:
+            self.send_header("Location", redirect)
         self.end_headers()
 
     def log_message(self, *args):
@@ -80,6 +84,19 @@ def test_httpx(server, scrape):
     assert 'app_http_client_request_duration_seconds_count{host="localhost",method="POST",status="501"} 1' in output
     assert 'app_http_client_connection_failures_total{host="127.0.0.1",method="GET"} 1' in output
     assert 'app_http_client_connection_failures_total{host="127.0.0.1",method="PUT"} 1' in output
+
+
+@pytest.mark.parametrize("get, error", [(requests.get, requests.ConnectionError), (partial(httpx.get, follow_redirects=True), httpx.ConnectError)])
+def test_redirects_count_as_one_request(get, error, server):
+    instrument_http_clients(metrics)
+    with metrics.fake() as fake:
+        assert get(f"{server}/moved").status_code == 404
+        with pytest.raises(error):
+            get(f"{server}/gone")
+        get(f"{server}/ok")
+    assert [(name.split("_")[2], labels["host"], labels.get("status")) for _, name, labels, _ in fake.records] == [
+        ("request", "localhost", "404"), ("connection", "localhost", None), ("request", "localhost", "200")
+    ]
 
 
 def test_unknown_methods_share_one_label(server, scrape):
