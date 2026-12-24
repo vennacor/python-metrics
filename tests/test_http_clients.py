@@ -97,6 +97,12 @@ def test_metric_errors_never_reach_the_caller(server, configure):
     assert requests.get(f"{server}/missing").status_code == 404
     assert httpx.get(f"{server}/missing").status_code == 404
 
+    async def fetch():
+        async with httpx.AsyncClient() as client:
+            return await client.get(f"{server}/missing")
+
+    assert asyncio.run(fetch()).status_code == 404
+
 
 def test_unparsable_url_keeps_the_client_error(scrape):
     instrument_http_clients(metrics)
@@ -128,6 +134,16 @@ def test_repeat_calls_patch_once(server, scrape):
     patched = sends()
     instrument_http_clients(metrics)
     connect(metrics)
+    assert sends() == patched
+    requests.get(server)
+
+    assert 'app_http_client_request_duration_seconds_count{host="localhost",method="GET",status="200"} 1' in scrape()
+
+
+def test_instrumenting_after_connect_defines_the_metrics(server, scrape):
+    connect(metrics)
+    patched = sends()
+    instrument_http_clients(metrics)
     assert sends() == patched
     requests.get(server)
 

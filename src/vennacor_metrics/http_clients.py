@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 import time
 from urllib.parse import urlsplit
@@ -12,10 +13,17 @@ _metrics: Metrics | None = None
 _lock = threading.RLock()
 
 
+def _after_fork():
+    global _lock
+    _lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
 def instrument_http_clients(metrics: Metrics) -> None:
     with _lock:
-        if metrics is _metrics:
-            return
         _check_owner(metrics)
         _define(metrics)
         connect(metrics)
