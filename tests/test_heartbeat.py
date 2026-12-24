@@ -11,6 +11,7 @@ from vennacor_metrics import process
 from vennacor_metrics.process import instrument_process
 
 from .conftest import metrics
+from .test_background import run_in_thread
 
 pytestmark = pytest.mark.usefixtures("unowned_process")
 
@@ -185,6 +186,32 @@ def test_shutdown_waits_for_a_heartbeat_being_sent(monkeypatch):
         assert not thread.is_alive()
     assert process._stop.is_set()
     assert not heartbeats()
+
+
+def test_buffered_worker_heartbeat_cannot_outlive_shutdown(monkeypatch):
+    enable()
+    metrics.counter("tasks_total", "Tasks")
+    storage = metrics.storage()
+    write, locked = storage.write, []
+    monkeypatch.setattr(storage, "write", lambda *args: locked.append(process._lock._is_owned()) or write(*args))
+    process._role = "celery_worker"
+    with metrics.buffered() as buffer:
+        metrics.inc("tasks_total")
+        process.activity()
+        assert buffer.count == 1
+        assert heartbeats()
+        run_in_thread(contextvars.Context().run, process.shutdown)
+        assert not heartbeats()
+    assert not heartbeats()
+    assert locked == [True, True, False]
+
+
+def test_shutdown_inside_a_buffer_removes_the_heartbeat_at_once():
+    enable()
+    process.heartbeat("celery_worker")
+    with metrics.buffered():
+        process.shutdown()
+        assert not heartbeats()
 
 
 def test_shutdown_ends_a_running_sampler():

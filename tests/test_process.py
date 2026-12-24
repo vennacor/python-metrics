@@ -215,7 +215,7 @@ def test_redis_outage_discards_each_batch_and_recovers(monkeypatch, caplog):
     assert storage.redis.zcard(storage.series_key("app_python_info")) == 1
 
 
-@pytest.mark.parametrize("interval", [0, -1, True, math.nan, math.inf, "15", None])
+@pytest.mark.parametrize("interval", [0, -1, True, math.nan, math.inf, "15", None, 1e300, 1e308, pytest.param(10**400, id="huge"), 1e-9])
 def test_bad_interval_can_be_corrected(interval):
     with pytest.raises(ValueError, match="process_interval"):
         instrument_process(metrics, process_interval=interval)
@@ -224,9 +224,10 @@ def test_bad_interval_can_be_corrected(interval):
     assert metrics.definitions["python_info"].expires == 15
 
 
-def test_bad_heartbeat_interval_defines_nothing():
+@pytest.mark.parametrize("interval", [0, 1e300])
+def test_bad_heartbeat_interval_defines_nothing(interval):
     with pytest.raises(ValueError, match="heartbeat_interval"):
-        instrument_process(metrics, heartbeat=True, heartbeat_interval=0)
+        instrument_process(metrics, heartbeat=True, heartbeat_interval=interval)
     assert_idle()
     assert metrics.definitions.keys().isdisjoint({*process.GAUGES, process.HEARTBEAT})
 
@@ -333,6 +334,17 @@ def test_only_tasks_start_the_sampler_without_heartbeats():
     assert not process._stop.is_set()
 
 
+def test_other_start_needs_a_part_switched_on():
+    live = options()
+    connect(metrics, live)
+    live.process = False
+    process.other_start()
+    assert process._thread is process._role is None
+    live.process = True
+    process.other_start()
+    assert process._thread.is_alive()
+
+
 def test_thread_that_cannot_start_is_tried_again(monkeypatch, caplog):
     instrument_process(metrics, heartbeat=True)
     with monkeypatch.context() as patch:
@@ -427,7 +439,24 @@ def test_sampler_slows_down_when_an_interval_turns_bad(monkeypatch, caplog, name
     process._role = "web"
     setattr(live, name, interval)
     assert run_sampler(monkeypatch, 3) == [1, 1, 1]
-    assert 1 <= len(caplog.records) <= 2
+    assert len(caplog.records) == 1
+
+
+@pytest.mark.parametrize("bad, message, beats, samples", [
+    ("heartbeat_interval", "Could not record process heartbeat.", 0, 5),
+    ("process_interval", "Could not sample process metrics.", 5, 0),
+])
+def test_one_bad_interval_leaves_the_other_part_running(monkeypatch, caplog, metrics_fake, bad, message, beats, samples):
+    live = options(heartbeat=True)
+    connect(metrics, live)
+    monkeypatch.setattr(process, "refresh", Mock())
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000 + time.monotonic())
+    process._role = "web"
+    setattr(live, bad, 0)
+    assert run_sampler(monkeypatch, 61) == [1] * 61
+    assert process.refresh.call_count == samples
+    assert len(metrics_fake.records) == beats
+    assert [r.message for r in caplog.records] == [message] * 2
 
 
 def test_failed_sample_is_logged_once_and_retried(monkeypatch, caplog):

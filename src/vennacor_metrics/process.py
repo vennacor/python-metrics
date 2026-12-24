@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import gc
-import math
 import os
 import platform
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,9 +79,10 @@ def connect(metrics: Metrics, options: Any) -> None:
 
 def _interval(options, name):
     interval = getattr(options, name)
-    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not math.isfinite(interval) or interval <= 0:
-        raise ValueError(f"{name} must be a positive number of seconds.")
-    return interval
+    with suppress(OverflowError, ValueError):
+        if isinstance(interval, (int, float)) and not isinstance(interval, bool) and timedelta(seconds=3 * interval) > timedelta(0):
+            return interval
+    raise ValueError(f"{name} must be a positive number of seconds.")
 
 
 def _expiries(options):
@@ -147,7 +147,9 @@ def heartbeat(role: str | None = None) -> None:
         now = time.monotonic()
         if _role and now >= _next_heartbeat:
             _next_heartbeat = now + _interval(_options, "heartbeat_interval")
-            _metrics.set(HEARTBEAT, time.time(), process=_metrics.process_id(), role=_role)
+            # A request's buffer could send a worker's heartbeat after shutdown removed it.
+            with _metrics.buffered() if _role == "celery_worker" else nullcontext():
+                _metrics.set(HEARTBEAT, time.time(), process=_metrics.process_id(), role=_role)
 
 
 @_reported
@@ -180,8 +182,9 @@ def beat_start(**kwargs):
         start()
 
 
+@_reported
 def other_start(**kwargs: Any) -> None:
-    if _role in (None, "other"):
+    if _metrics is not None and (_options.process or _options.heartbeat) and _role in (None, "other"):
         heartbeat("other")
         start()
 
@@ -191,7 +194,8 @@ def shutdown(**kwargs):
     with _lock:
         if _metrics is not None and _options.heartbeat and _role == "celery_worker" and not _stop.is_set():
             _stop.set()
-            _metrics.remove(HEARTBEAT, process=_metrics.process_id(), role=_role)
+            with _metrics.buffered():
+                _metrics.remove(HEARTBEAT, process=_metrics.process_id(), role=_role)
 
 
 @_logged("process_thread", "Could not start the process metrics thread.")
@@ -214,21 +218,22 @@ def _run():
     next_sample = 0
     while not _stop.is_set():
         now = time.monotonic()
-        deadline = now + 60
-        try:
+        next_beat = next_check = now + 1
+        with _logged("heartbeat", "Could not record process heartbeat."):
             if _options.heartbeat:
                 heartbeat()
-                deadline = min(deadline, _next_heartbeat if _next_heartbeat > now else now + _interval(_options, "heartbeat_interval"))
+                next_beat = _next_heartbeat if _next_heartbeat > now else now + _interval(_options, "heartbeat_interval")
+            else:
+                next_beat = now + 60
+        with _logged("process_sample", "Could not sample process metrics."):
             if _options.process:
                 if now >= next_sample:
                     next_sample = now + _interval(_options, "process_interval")
                     refresh()
-                deadline = min(deadline, next_sample)
-        except Exception:
-            if _metrics.guard.once("process_sample", 60):
-                _metrics.logger.exception("Could not sample process metrics.")
-            deadline = now + 1
-        _stop.wait(max(0, deadline - time.monotonic()))
+                next_check = next_sample
+            else:
+                next_check = now + 60
+        _stop.wait(max(0, min(next_beat, next_check, now + 60) - time.monotonic()))
 
 
 def refresh() -> None:

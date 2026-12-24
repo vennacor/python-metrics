@@ -1,12 +1,13 @@
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from billiard.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
 from celery import Celery, signals
 
-from vennacor_metrics import celery
+from vennacor_metrics import celery, process
 
 from .conftest import REDIS, metrics
 from .test_celery import settled, task
@@ -20,11 +21,28 @@ def sleep_task(seconds):
     return metrics.process_id()
 
 
-def test_prefork_time_limits(scrape, monkeypatch):
-    command = [sys.executable, "-m", "celery", "-A", "tests.test_celery_outcomes:app", "worker",
+@contextmanager
+def prefork_worker(module):
+    command = [sys.executable, "-m", "celery", "-A", f"{module}:app", "worker",
                "-P", "prefork", "-c", "1", "-Q", "limits", "--loglevel=WARNING"]
     worker = subprocess.Popen(command, cwd=Path(__file__).parents[1])
     try:
+        yield
+    finally:
+        worker.terminate()
+        worker.wait(timeout=20)
+
+
+def test_warm_shutdown_removes_the_worker_heartbeat(scrape):
+    with prefork_worker("tests.heartbeat_worker"):
+        pid = sleep_task.apply_async((0,), queue="limits").get(timeout=25)
+        series = f'app_{process.HEARTBEAT}{{process="{pid}",role="celery_worker"}}'
+        assert series in settled(scrape, series)
+    assert f"app_{process.HEARTBEAT}{{" not in scrape()
+
+
+def test_prefork_time_limits(scrape, monkeypatch):
+    with prefork_worker("tests.test_celery_outcomes"):
         def run(seconds, **limits):
             return sleep_task.apply_async((seconds,), queue="limits", **limits).get(timeout=25, propagate=False)
 
@@ -48,9 +66,6 @@ def test_prefork_time_limits(scrape, monkeypatch):
         future = time.time() + 31
         monkeypatch.setattr(time, "time", lambda: future)
         assert gauge not in scrape()
-    finally:
-        worker.terminate()
-        worker.wait(timeout=20)
 
 
 def test_running_and_rejected(scrape):
