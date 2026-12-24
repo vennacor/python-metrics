@@ -1,0 +1,34 @@
+# HELP app_http_requests_total HTTP requests
+# TYPE app_http_requests_total counter
+app_http_requests_total{method="GET",path="/orders",environment="production"} 3
+app_http_requests_total{method="POST",path="/orders/café",environment="production"} 1
+# HELP app_metrics_collect_last_success_timestamp_seconds Unix time of the last successful gauge collection
+# TYPE app_metrics_collect_last_success_timestamp_seconds gauge
+app_metrics_collect_last_success_timestamp_seconds{gauge="users_active",environment="production"} 1798000000
+# HELP app_queue_depth Jobs waiting
+# TYPE app_queue_depth gauge
+app_queue_depth{queue="default",environment="production"} 4
+app_queue_depth{queue="mail",environment="production"} 2.5
+# HELP app_request_duration_seconds Request duration
+# TYPE app_request_duration_seconds histogram
+app_request_duration_seconds_bucket{route="orders.index",environment="production",le="0.1"} 1
+app_request_duration_seconds_bucket{route="orders.index",environment="production",le="0.5"} 2
+app_request_duration_seconds_bucket{route="orders.index",environment="production",le="1"} 3
+app_request_duration_seconds_bucket{route="orders.index",environment="production",le="2.5"} 3
+app_request_duration_seconds_bucket{route="orders.index",environment="production",le="+Inf"} 4
+app_request_duration_seconds_count{route="orders.index",environment="production"} 4
+app_request_duration_seconds_sum{route="orders.index",environment="production"} 4.05
+app_request_duration_seconds_bucket{route="orders.show",environment="production",le="0.1"} 0
+app_request_duration_seconds_bucket{route="orders.show",environment="production",le="0.5"} 1
+app_request_duration_seconds_bucket{route="orders.show",environment="production",le="1"} 1
+app_request_duration_seconds_bucket{route="orders.show",environment="production",le="2.5"} 1
+app_request_duration_seconds_bucket{route="orders.show",environment="production",le="+Inf"} 1
+app_request_duration_seconds_count{route="orders.show",environment="production"} 1
+app_request_duration_seconds_sum{route="orders.show",environment="production"} 0.2
+# HELP app_users_active Active users
+# TYPE app_users_active gauge
+app_users_active{plan="free",environment="production"} 12
+app_users_active{plan="paid",environment="production"} 3
+# HELP app_worker_memory_bytes Worker memory
+# TYPE app_worker_memory_bytes gauge
+app_worker_memory_bytes{process="worker-1:42",environment="production"} 52428800
