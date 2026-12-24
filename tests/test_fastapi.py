@@ -1,3 +1,4 @@
+import asyncio
 import re
 from pathlib import Path
 
@@ -5,6 +6,7 @@ import pytest
 from fastapi import APIRouter, BackgroundTasks
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
 
 from tests.conftest import REDIS
 from vennacor_metrics import process
@@ -109,6 +111,36 @@ def test_streams_are_timed_to_the_last_chunk(example, scrape):
     assert 'count{method="GET",route="/stream",status="200"} 1' in body
     assert 'count{method="GET",route="/cut",status="500"} 1' in body
     assert "shop_chunks_total 2" in body
+
+
+def test_client_disconnect_keeps_the_sent_status(example, scrape):
+    app = example["app"]
+
+    @app.get("/left")
+    async def left():
+        async def chunks():
+            yield "a"
+            yield "b"
+
+        return StreamingResponse(chunks())
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1", "method": "GET",
+        "scheme": "http", "path": "/left", "raw_path": b"/left", "query_string": b"", "root_path": "", "headers": [],
+        "client": ("test", 1), "server": ("test", 80), "state": {},
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            raise OSError("client left")
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(app(scope, receive, send))
+
+    assert 'count{method="GET",route="/left",status="200"} 1' in scrape(TestClient(app))
 
 
 def test_failed_background_task_keeps_the_sent_status(example, scrape):

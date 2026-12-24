@@ -49,7 +49,7 @@ Create one `Metrics` per app, in a module that every process imports. Serve `met
 | `buckets` | `{}`; buckets per metric name. These win over buckets in the definition. |
 | `max_series` | `1000` label combinations per metric; `0` turns the limit off |
 | `series_limits` | `{"http_request_duration_seconds": 10000}`; limits per metric name |
-| `strict` | `False`; `True` raises on definition and label errors |
+| `strict` | `False`; `True` raises on [recording mistakes](#errors) |
 | `logger` | `None`, which gives the `vennacor_metrics` logger |
 
 ### Redis Sentinel and Cluster
@@ -120,7 +120,7 @@ An unknown event counts as `other`.
 
 ### Errors
 
-Recording does not raise when Redis is down. The first failure is logged, and recording pauses for 30 seconds. Definition and label errors are logged once an hour per message and the call is dropped. With `strict=True`, or inside `fake()`, they raise `MetricsError`.
+Recording does not raise when Redis is down. The first failure is logged, and recording pauses for 30 seconds. Definition and label errors, writes over the series limit and conflicts with the schema in Redis are logged once an hour per message, and the call is dropped. With `strict=True`, or inside `fake()`, they raise `MetricsError`.
 
 Dropped writes are counted in `shop_metrics_dropped_writes_total{reason}` and Redis connection errors in `shop_metrics_storage_errors_total`, sent with the next write that works. The reasons are `redis_unavailable`, `series_limit`, `schema_conflict`, `invalid` and `asgi_overload`.
 
@@ -181,7 +181,7 @@ def collect_metrics():
     metrics.collect()
 ```
 
-A lock in Redis makes each minute run once, however many processes call it. Each result replaces the gauge's previous series. `collect()` logs a failed gauge and counts it in `shop_metrics_collect_failures_total{gauge}`. It returns the names of the gauges that were due.
+A lock in Redis makes each minute run once, however many processes call it. Each result replaces the gauge's previous series. `collect()` logs a failed gauge and counts it in `shop_metrics_collect_failures_total{gauge}`. It returns the names of the gauges that were due, or an empty list when another process already took the minute.
 
 For a cron script, `metrics.collect(strict=True)` raises `MetricsError` when a gauge fails and lets Redis errors through. It returns `None` when another process already took the minute.
 
@@ -240,7 +240,17 @@ instrument_process(metrics, heartbeat=True)
 | `heartbeat` | `False`; `process_last_seen_timestamp_seconds{process,role}` |
 | `heartbeat_interval` | `15` seconds between heartbeats |
 
-Celery workers and beat report by themselves. In a web process, call `activity()` on each request, as in the [FastAPI example](#fastapi). The first call in each process starts the sampler, also after a fork. Series expire after three intervals without a write. Linux has every gauge; other systems have some of them.
+In a web process, call `activity()` on each request, as in the [FastAPI example](#fastapi). Celery needs no calls:
+
+| Process | Starts reporting |
+| --- | --- |
+| Web | at the first `activity()` in each process, also after a fork |
+| Celery worker | at startup with `heartbeat=True`, otherwise at its first task |
+| Celery beat | at startup, only with `heartbeat=True` |
+
+Series expire after three intervals without a write. With `process=True`, a thread keeps writing between requests. With only `heartbeat=True`, a web process that gets no requests for three intervals looks dead.
+
+Linux has every gauge; other systems have some of them.
 
 One registry per process owns Celery, HTTP clients and process metrics. Repeating a call with the same registry changes nothing. A call with another registry raises `ValueError`.
 
@@ -251,6 +261,7 @@ import os
 import time
 
 from fastapi import FastAPI, Response
+from starlette.requests import ClientDisconnect
 
 from vennacor_metrics import Metrics
 from vennacor_metrics.process import activity, instrument_process
@@ -296,6 +307,8 @@ class MetricsMiddleware:
             activity()
             try:
                 await self.app(scope, receive, send_timed)
+            except ClientDisconnect:
+                raise
             except Exception:
                 status = 500
                 raise
@@ -327,8 +340,8 @@ def show_metrics():
 
 - Add this middleware last, so that it wraps the others.
 - `/metrics` is a plain `def` route because `render()` blocks on Redis.
-- `route` is the path template. A request that matches no route counts as `unmatched`, so unknown URLs cannot create series. A mounted sub-app gives its own path, without the mount path.
-- A request that raises counts as status 500, and the exception still reaches the server.
+- `route` is the path template. Only FastAPI path operations have one. Everything else counts as `unmatched`, including `/docs`, static files and unknown URLs, so a URL cannot create a series. A mounted sub-app gives its own path, without the mount path.
+- A request that raises counts as status 500, and the exception still reaches the server. If the client disconnects, the status already sent counts.
 - The duration ends with the last byte of the response, so it includes streaming and leaves out background tasks. Metrics recorded in a background task are sent when the task ends.
 - FastAPI does not document `effective_route_context`. Without it, a route from `include_router` loses its prefix on recent versions.
 

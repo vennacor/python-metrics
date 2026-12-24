@@ -27,12 +27,13 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
           version="${GITHUB_REF_NAME#v}"
           [[ "$(uv version --short)" == "$version" ]] || { echo "pyproject.toml version is not $version"; exit 1; }
-          awk -v v="$version" '/^## \[/ { f = index($0, "## [" v "]") == 1; next } f && !/^\[[^]]+\]: /' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+          awk -v v="$version" '/^## \[/ { f = index($0, "## [" v "]") == 1; next } f && !/^\[[^]]+\]: /' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+          if grep -qF "## [$version] - Unreleased" CHANGELOG.md; then echo "Set the date of $version in CHANGELOG.md"; exit 1; fi
           uv build
           uv publish --check-url https://pypi.org/simple/
           flags=()
           [[ "$version" == *[a-z]* ]] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}" dist/*
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" dist/*
         env:
           GH_TOKEN: ${{ github.token }}
