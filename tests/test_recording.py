@@ -600,6 +600,23 @@ def test_one_shot_bucket_iterables_serve_every_histogram(scrape):
     assert 'app_named_bucket{le="3"} 1\n' in output
 
 
+@pytest.mark.parametrize("bounds", [5, [None], ["x"], object()])
+def test_bad_buckets_are_reported_when_a_histogram_is_defined(bounds, caplog):
+    for bad in ({"histogram_buckets": bounds}, {"buckets": {"h": bounds}}):
+        registry = fresh(**bad)
+        registry.histogram("h", "H")
+        assert "h" not in registry.definitions
+        with pytest.raises(MetricsError, match="buckets must be finite numbers"):
+            fresh(**bad, strict=True).histogram("h", "H")
+    assert caplog.text.count("buckets must be finite numbers") == 2
+
+
+def test_missing_bucket_override_uses_the_next_buckets():
+    registry = fresh(buckets={"h": None, "own": None}, histogram_buckets=[1, 2])
+    assert registry.histogram("h", "H").buckets == (1, 2)
+    assert registry.histogram("own", "Own", buckets=[3]).buckets == (3,)
+
+
 def test_remove_releases_series_slot_with_default_labels(configure, scrape):
     configure(default_labels={"env": "test"}, series_limits={"queue_depth": 1})
     metrics.gauge("queue_depth", "Queued", ["queue"])

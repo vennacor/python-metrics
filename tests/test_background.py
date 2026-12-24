@@ -140,10 +140,20 @@ def test_shut_down_worker_drops_and_counts(registry, caplog):
     assert registry.background.executor is executor
     assert registry.guard.pending["asgi_overload"] == 2
     assert free_slots(registry) == SLOTS
+    assert caplog.text.count("shutting down") == 1
+    assert "could not start" not in caplog.text
+
+
+def test_interpreter_shutdown_is_not_reported_as_a_failed_start(registry, monkeypatch, caplog):
+    registry.counter("a_total", "A")
+    monkeypatch.setattr("concurrent.futures.thread._shutdown", True)
+    with registry.buffered(background=True):
+        registry.inc("a_total")
     assert "shutting down" in caplog.text
+    assert "could not start" not in caplog.text
 
 
-def test_worker_that_cannot_start_never_writes_the_dropped_batch(registry, monkeypatch):
+def test_worker_that_cannot_start_never_writes_the_dropped_batch(registry, monkeypatch, caplog):
     registry.counter("lost_total", "Lost")
     registry.counter("kept_total", "Kept")
 
@@ -151,6 +161,8 @@ def test_worker_that_cannot_start_never_writes_the_dropped_batch(registry, monke
         patch.setattr(threading.Thread, "start", fail_to_start)
         with registry.buffered(background=True):
             registry.inc("lost_total")
+    assert "could not start" in caplog.text
+    assert "shutting down" not in caplog.text
     assert registry.guard.pending["asgi_overload"] == 1
     assert free_slots(registry) == SLOTS
 

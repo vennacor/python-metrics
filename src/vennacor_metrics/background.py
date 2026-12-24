@@ -40,13 +40,16 @@ class BackgroundWriter:
 
         try:
             executor.submit(run)
-        except RuntimeError:
+        except RuntimeError as error:
             # A failed thread start leaves the batch queued, so claim it and discard that queue.
             if claim.acquire(blocking=False):
                 if self.executor is executor and not executor._shutdown:
                     self.executor = self._new_executor()
                 slots.release()
-                self._drop(writes, "asgi_shutdown", "ASGI metrics worker is shutting down; dropping a batch.")
+                if "shutdown" in str(error):
+                    self._drop(writes, "asgi_shutdown", "ASGI metrics worker is shutting down; dropping a batch.")
+                else:
+                    self._drop(writes, "asgi_start", "ASGI metrics worker could not start; dropping a batch.")
         return []
 
     def _drop(self, writes, warning, message):

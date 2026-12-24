@@ -10,6 +10,13 @@ NO_ENTRIES: Mapping[str, Any] = MappingProxyType({})
 SERIES_LIMITS: Mapping[str, int] = MappingProxyType({"http_request_duration_seconds": 10000})
 
 
+def _frozen(bounds: Any) -> Any:
+    try:
+        return tuple(bounds)
+    except TypeError:
+        return bounds
+
+
 @dataclass
 class Options:
     namespace: str
@@ -28,6 +35,5 @@ class Options:
     def __post_init__(self) -> None:
         if self.prefix is None:
             self.prefix = f"{self.namespace}_metrics_"
-        if self.histogram_buckets is not None:
-            self.histogram_buckets = tuple(self.histogram_buckets)
-        self.buckets = {name: tuple(bounds) for name, bounds in self.buckets.items()}
+        self.histogram_buckets = _frozen(self.histogram_buckets)
+        self.buckets = {name: _frozen(bounds) for name, bounds in self.buckets.items()}
