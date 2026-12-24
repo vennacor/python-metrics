@@ -1,0 +1,217 @@
+import asyncio
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+import requests
+
+from vennacor_metrics import Metrics, MetricsError, http_clients
+from vennacor_metrics.http_clients import connect, instrument_http_clients
+
+from .conftest import fresh, metrics
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/slow":
+            time.sleep(0.5)
+        self.send_response(404 if self.path == "/missing" else 200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def server():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://localhost:{httpd.server_port}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def sends():
+    return requests.Session.send, httpx.Client.send, httpx.AsyncClient.send
+
+
+@pytest.fixture(autouse=True)
+def unowned(monkeypatch):
+    monkeypatch.setattr(http_clients, "_metrics", None)
+    for cls in (requests.Session, httpx.Client, httpx.AsyncClient):
+        monkeypatch.setattr(cls, "send", cls.send)
+
+
+def test_requests(server, scrape):
+    instrument_http_clients(metrics)
+    requests.get(f"{server}/ok")
+    requests.get(f"{server}/missing")
+    with pytest.raises(requests.ConnectionError):
+        requests.get("http://127.0.0.1:1/")
+    with pytest.raises(requests.Timeout):
+        requests.get(f"{server}/slow", timeout=0.05)
+
+    output = scrape()
+    assert 'app_http_client_request_duration_seconds_count{host="localhost",method="GET",status="200"} 1' in output
+    assert 'app_http_client_request_duration_seconds_count{host="localhost",method="GET",status="404"} 1' in output
+    assert 'app_http_client_connection_failures_total{host="127.0.0.1",method="GET"} 1' in output
+    assert 'app_http_client_connection_failures_total{host="localhost",method="GET"} 1' in output
+
+
+def test_httpx(server, scrape):
+    instrument_http_clients(metrics)
+    httpx.get(f"{server}/ok")
+
+    async def fetch():
+        async with httpx.AsyncClient() as client:
+            await client.post(f"{server}/missing")
+            with pytest.raises(httpx.ConnectError):
+                await client.put("http://127.0.0.1:1/")
+
+    asyncio.run(fetch())
+    with pytest.raises(httpx.ConnectError):
+        httpx.get("http://127.0.0.1:1/")
+
+    output = scrape()
+    assert 'app_http_client_request_duration_seconds_count{host="localhost",method="GET",status="200"} 1' in output
+    assert 'app_http_client_request_duration_seconds_count{host="localhost",method="POST",status="501"} 1' in output
+    assert 'app_http_client_connection_failures_total{host="127.0.0.1",method="GET"} 1' in output
+    assert 'app_http_client_connection_failures_total{host="127.0.0.1",method="PUT"} 1' in output
+
+
+def test_unknown_methods_share_one_label(server, scrape):
+    instrument_http_clients(metrics)
+    requests.request("PURGE", f"{server}/ok")
+
+    assert 'method="OTHER",status="501"} 1' in scrape()
+
+
+def test_metric_errors_never_reach_the_caller(server, configure):
+    configure(strict=True, series_limits={"http_client_request_duration_seconds": 1})
+    instrument_http_clients(metrics)
+    requests.get(f"{server}/ok")
+
+    assert requests.get(f"{server}/missing").status_code == 404
+    assert httpx.get(f"{server}/missing").status_code == 404
+
+
+def test_unparsable_url_keeps_the_client_error(scrape):
+    instrument_http_clients(metrics)
+    request = requests.Request("GET", "http://localhost/").prepare()
+    request.url = "foo://[bad"
+    with pytest.raises(requests.exceptions.InvalidSchema):
+        requests.Session().send(request, proxies={})
+
+    assert 'app_http_client_connection_failures_total{host="",method="GET"} 1' in scrape()
+
+
+@pytest.mark.parametrize("client, error", [(requests.Session, requests.ConnectionError), (httpx.Client, httpx.ConnectError)])
+def test_client_errors_propagate_unchanged(client, error, monkeypatch):
+    raised = error("boom")
+
+    def send(self, request, **kwargs):
+        raise raised
+
+    monkeypatch.setattr(client, "send", send)
+    instrument_http_clients(metrics)
+    with pytest.raises(error) as caught:
+        client().get("http://localhost/")
+
+    assert caught.value is raised
+
+
+def test_repeat_calls_patch_once(server, scrape):
+    instrument_http_clients(metrics)
+    patched = sends()
+    instrument_http_clients(metrics)
+    connect(metrics)
+    assert sends() == patched
+    requests.get(server)
+
+    assert 'app_http_client_request_duration_seconds_count{host="localhost",method="GET",status="200"} 1' in scrape()
+
+
+def test_another_registry_is_rejected_before_anything_happens():
+    instrument_http_clients(metrics)
+    patched = sends()
+    other = Metrics("other")
+    for call in (instrument_http_clients, connect):
+        with pytest.raises(ValueError):
+            call(other)
+
+    assert not other.definitions
+    assert sends() == patched
+    assert http_clients._metrics is metrics
+
+
+def test_only_one_of_two_racing_registries_is_accepted(monkeypatch):
+    define = http_clients._define
+
+    def slow_define(registry):
+        define(registry)
+        time.sleep(0.1)
+
+    monkeypatch.setattr(http_clients, "_define", slow_define)
+    accepted, rejected = [], []
+
+    def claim(registry):
+        try:
+            instrument_http_clients(registry)
+            accepted.append(registry)
+        except ValueError:
+            rejected.append(registry)
+
+    threads = [threading.Thread(target=claim, args=(Metrics(name),)) for name in ("one", "two")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(accepted) == len(rejected) == 1
+    assert http_clients._metrics is accepted[0]
+    assert not rejected[0].definitions
+
+
+def test_patches_without_an_owner_only_call_through(server, monkeypatch):
+    instrument_http_clients(metrics)
+    monkeypatch.setattr(http_clients, "_metrics", None)
+
+    async def fetch():
+        async with httpx.AsyncClient() as client:
+            return await client.get(f"{server}/ok")
+
+    with metrics.fake() as fake:
+        assert requests.get(f"{server}/ok").status_code == 200
+        assert httpx.get(f"{server}/ok").status_code == 200
+        assert asyncio.run(fetch()).status_code == 200
+        with pytest.raises(requests.ConnectionError):
+            requests.get("http://127.0.0.1:1/")
+        with pytest.raises(httpx.ConnectError):
+            httpx.get("http://127.0.0.1:1/")
+        fake.assert_nothing_recorded()
+
+
+def test_failed_define_leaves_the_clients_free():
+    broken = fresh(strict=True)
+    broken.counter("http_client_request_duration_seconds", "Taken")
+    before = sends()
+    with pytest.raises(MetricsError):
+        instrument_http_clients(broken)
+
+    assert http_clients._metrics is None
+    assert sends() == before
+
+
+@pytest.mark.parametrize("missing", [["requests"], ["httpx"], ["requests", "httpx"]])
+def test_missing_clients_are_skipped(missing, monkeypatch):
+    for name in missing:
+        monkeypatch.setitem(sys.modules, name, None)
+    before = sends()
+    instrument_http_clients(metrics)
+
+    assert http_clients._metrics is metrics
+    patched = [old is not new for old, new in zip(before, sends())]
+    assert patched == ["requests" not in missing, "httpx" not in missing, "httpx" not in missing]
