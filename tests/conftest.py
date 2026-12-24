@@ -1,10 +1,11 @@
 import os
 
 import pytest
+from celery import Celery
 from redis.cluster import RedisCluster
 from redis.sentinel import Sentinel
 
-from vennacor_metrics import Metrics
+from vennacor_metrics import Metrics, celery
 
 REDIS = os.environ.get("REDIS_URL", "redis://127.0.0.1:6390")
 
@@ -28,6 +29,8 @@ metrics = Metrics(
     redis_client={"cluster": cluster, "sentinel": sentinel_client}[topology] if topology else None,
     prefix=os.environ["METRICS_TEST_PREFIX"] if topology else None,
 )
+app = Celery("tests", broker=f"{REDIS}/14", backend=f"{REDIS}/13")
+celery.instrument_celery(metrics, schedule=True, queue_backlog=["backlog"])
 
 
 def fresh(**options):
@@ -48,6 +51,7 @@ def clean():
     clean_storage()
     metrics.guard.until.clear()
     metrics.guard.take_pending()
+    celery._sampled.clear()
     registry = [(live, dict(live)) for live in (metrics.definitions, metrics.gauges)]
     yield
     for live, saved in registry:
