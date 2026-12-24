@@ -383,7 +383,7 @@ def test_outage_recovery_preserves_pending_and_concurrent_drops(monkeypatch, scr
     import redis
 
     metrics.counter("events_total", "Events")
-    pipeline = type(metrics.storage().redis.pipeline(transaction=False))
+    pipeline = redis.client.Pipeline
     started, release = Event(), Event()
     attempts = []
 
@@ -753,11 +753,12 @@ def test_gauge_write_reclaims_expired_slots_in_one_script(monkeypatch, configure
     for process in ("one", "two"):
         metrics.set("slots", 1, process=process)
     store = metrics.storage()
-    write = Mock(wraps=store.queue_script)
-    monkeypatch.setattr(store, "queue_script", write)
+    send = Mock(wraps=store.send)
+    monkeypatch.setattr(store, "send", send)
     monkeypatch.setattr("time.time", lambda: 1031)
     metrics.set("slots", 3, process="three")
-    write.assert_called_once()
+    send.assert_called_once()
+    assert len(send.call_args.args[0]) == 1
     assert store.redis.zrange(store.series_key("app_slots"), 0, -1) == [b'["three"]']
     assert set(store.redis.hkeys(store.key("gauge", "app_slots"))) == {b"__meta", b'["three"]'}
 

@@ -4,7 +4,12 @@ import socket
 import time
 
 from redis import ResponseError
+from redis.backoff import NoBackoff
 from redis.cluster import RedisCluster
+from redis.exceptions import (
+    AskError, ClusterDownError, ClusterError, ConnectionError, RedisClusterException, TimeoutError, TryAgainError,
+)
+from redis.retry import Retry
 
 from .definition import MetricsError, number
 
@@ -239,9 +244,20 @@ def encode_meta(d):
     return f'{encode(meta)[:-1]},"buckets":[{",".join(map(number, d.buckets))}]}}'
 
 
+def without_retries(client):
+    retry = Retry(NoBackoff(), 0)
+    client.set_retry(retry)
+    if isinstance(client, RedisCluster):
+        # redis-py 5 reads both of these, the second for nodes it connects to later.
+        client.cluster_error_retry_attempts = 0
+        client.nodes_manager.connection_kwargs["retry"] = retry
+    return client
+
+
 class Storage:
     def __init__(self, client, prefix):
         self.redis = client
+        self.refresh_slots = False
         self.prefix = "{" + (prefix.replace("{", "").replace("}", "") or "metrics") + "}"
         self.scripts = {name: client.register_script(lua) for name, lua in [
             ("write", WRITE), ("remove", REMOVE), ("prune_expired", PRUNE_EXPIRED), ("read_gauge", READ_GAUGE), ("read_histogram", READ_HISTOGRAM), ("prune_fields", PRUNE_FIELDS), ("prune_empty", PRUNE_EMPTY), ("replace", REPLACE), ("forget", FORGET),
@@ -271,6 +287,37 @@ class Storage:
         else:
             script(keys=keys, args=args, client=pipe)
 
+    def send(self, calls):
+        """Sends each script once. A script whose reply was lost may have run, so it is not sent again."""
+        if not isinstance(self.redis, RedisCluster):
+            pipe = self.redis.pipeline(transaction=False)
+            for call in calls:
+                self.queue_script(pipe, *call)
+            return pipe.execute(raise_on_error=False)
+        commands = [("EVAL", self.scripts[name].script, len(keys), *keys, *args) for name, keys, args in calls]
+        try:
+            if self.refresh_slots:
+                self.redis.nodes_manager.initialize()
+                self.refresh_slots = False
+            # ClusterPipeline resends after a lost reply, so use the pipeline of the node that has every key.
+            node = self.redis.get_node_from_key(self.layout_key)
+            pipe = self.redis.get_redis_connection(node).pipeline(transaction=False)
+            for command in commands:
+                pipe.execute_command(*command)
+            results = pipe.execute(raise_on_error=False)
+            for i, result in enumerate(results):
+                if isinstance(result, (AskError, TryAgainError, ClusterDownError)):
+                    self.refresh_slots = True
+                if isinstance(result, (AskError, TryAgainError)):
+                    try:
+                        results[i] = self.redis.execute_command(*commands[i])
+                    except (ResponseError, ClusterError) as error:
+                        results[i] = error
+        except (ConnectionError, TimeoutError, RedisClusterException):
+            self.refresh_slots = True
+            raise
+        return results
+
     def key(self, type, name):
         return f"{self.prefix}:{type}:{name}"
 
@@ -288,12 +335,12 @@ class Storage:
 
     def write(self, writes, now):
         """writes: (definition, label values, value, command, series limit); returns 1 on success, 0 at the series limit, -1 on a schema conflict. Raises on an unknown layout."""
-        pipe = self.redis.pipeline(transaction=False)
+        calls = []
         for d, labels, value, command, limit, *exemplar in writes:
             field = value_field = encode(list(labels))
             keys = [self.layout_key, self.key(d.type, d.name), self.keyset(d.type), self.series_key(d.name), *self.other_types(d), self.owners_key(d.name)]
             if command == "replace":
-                self.queue_script(pipe, "replace", keys, [encode_meta(d), now, "", field, number(value)])
+                calls.append(("replace", keys, [encode_meta(d), now, "", field, number(value)]))
                 continue
             if command in ("clear", "remove"):
                 if d.type == "histogram":
@@ -301,7 +348,7 @@ class Storage:
                 args = [encode_meta(d)]
                 if command == "remove":
                     args.extend((field, d.type))
-                self.queue_script(pipe, "remove", keys, args)
+                calls.append(("remove", keys, args))
                 continue
             initialize = command == "init"
             created_at = value if initialize else now
@@ -316,14 +363,14 @@ class Storage:
                 bound = '"+Inf"' if le == "+Inf" else number(le)
                 bucket = f'{{"b":{bound},"labelValues":{field}}}'
                 value_field = encode({"b": "sum", "labelValues": list(labels)})
-            self.queue_script(
-                pipe, "write", keys,
+            calls.append((
+                "write", keys,
                 [limit, now if d.expires else int(now), field, "HSET" if command == "set" else "HINCRBYFLOAT", value_field, number(value), bucket, encode_meta(d), d.expires or "",
                  socket.gethostname() if d.expires and "process" in d.label_names else "",
                  exemplar[0] if exemplar else "", int(not initialize),
                  encode({"b": "created", "labelValues": list(labels)}) if d.compat and d.type != "gauge" else "", number(created_at)],
-            )
-        results = pipe.execute(raise_on_error=False)
+            ))
+        results = self.send(calls)
         if -4 in results:
             raise self.refused_layout()
         return results

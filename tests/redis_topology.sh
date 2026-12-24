@@ -12,12 +12,14 @@ export METRICS_TEST_PREFIX="metrics_${node:0:12}"
 run() { docker exec "$node" "$@"; }
 case "$REDIS_TOPOLOGY" in
     cluster)
-        for port in 7000 7001 7002; do
+        for port in {7000..7005}; do
             run mkdir "/tmp/$port"
             run redis-server --port "$port" --dir "/tmp/$port" --daemonize yes \
-                --protected-mode no --cluster-enabled yes --cluster-announce-ip "$REDIS_TEST_HOST"
+                --protected-mode no --cluster-enabled yes --cluster-node-timeout 2000 \
+                --enable-debug-command yes --cluster-announce-ip "$REDIS_TEST_HOST"
         done
-        run redis-cli --cluster create "$REDIS_TEST_HOST":{7000,7001,7002} --cluster-yes
+        run redis-cli --cluster create "$REDIS_TEST_HOST":{7000,7001,7002,7003,7004,7005} \
+            --cluster-replicas 1 --cluster-yes
         for _ in {1..100}; do
             if run redis-cli -p 7000 cluster info | grep -q 'cluster_state:ok'; then break; fi
             sleep 0.1

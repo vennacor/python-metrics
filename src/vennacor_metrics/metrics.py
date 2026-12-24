@@ -26,7 +26,7 @@ from . import exposition
 from .background import BackgroundWriter
 from .definition import NAME, Definition, MetricsError, cast
 from .options import NO_ENTRIES, REDIS_URL, SERIES_LIMITS, Options
-from .storage import TYPES, Storage
+from .storage import TYPES, Storage, without_retries
 
 if sys.version_info >= (3, 12):
     from inspect import iscoroutinefunction
@@ -419,7 +419,7 @@ class Metrics:
     def storage(self):
         if self._storage is None:
             factory = self.options.redis_client
-            client = factory() if factory is not None else redis.Redis.from_url(
+            client = without_retries(factory()) if factory is not None else redis.Redis.from_url(
                 self.options.redis_url, socket_timeout=0.1, socket_connect_timeout=0.1
             )
             self._storage = Storage(client, self.options.prefix)
