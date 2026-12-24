@@ -1,12 +1,33 @@
 import os
 
 import pytest
+from redis.cluster import RedisCluster
+from redis.sentinel import Sentinel
 
 from vennacor_metrics import Metrics
 
 REDIS = os.environ.get("REDIS_URL", "redis://127.0.0.1:6390")
 
-metrics = Metrics(namespace="app", redis_url=f"{REDIS}/15")
+
+def cluster():
+    return RedisCluster(host=os.environ["REDIS_TEST_HOST"], port=7000, socket_timeout=0.5)
+
+
+def sentinel():
+    return Sentinel([(os.environ["REDIS_TEST_HOST"], 26379)], socket_timeout=0.5)
+
+
+def sentinel_client():
+    return sentinel().master_for("mymaster")
+
+
+topology = os.environ.get("REDIS_TOPOLOGY")
+metrics = Metrics(
+    namespace="app",
+    redis_url=f"{REDIS}/15",
+    redis_client={"cluster": cluster, "sentinel": sentinel_client}[topology] if topology else None,
+    prefix=os.environ["METRICS_TEST_PREFIX"] if topology else None,
+)
 
 
 def fresh(**options):
@@ -15,7 +36,7 @@ def fresh(**options):
 
 def clean_storage():
     store = metrics.storage()
-    if os.environ.get("REDIS_TOPOLOGY"):
+    if topology:
         for key in store.redis.scan_iter(match=store.prefix + "*"):
             store.redis.delete(key)
     else:

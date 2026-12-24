@@ -114,6 +114,23 @@ def test_overflow_bucket_stays_text(no_default_labels, scrape):
     assert 'app_h_bucket{le="+Inf"} 1\n' in scrape()
 
 
+@pytest.mark.parametrize("order", [("1.0", "1"), ("1", "1.0"), ('"1"', "1"), ("1", '"1"')])
+def test_other_spellings_of_a_bound_are_not_counted(no_default_labels, order):
+    store = metrics.storage()
+    key, examples = store.key("histogram", "app_h"), store.key("exemplars", "app_h")
+    meta = '{"name":"app_h","help":"H","type":"histogram","labelNames":[],"buckets":[1]}'
+    store.redis.hset(key, "__meta", meta)
+    for bound in order:
+        field = f'{{"b":{bound},"labelValues":[]}}'
+        store.redis.hset(key, field, 1 if bound == "1" else 7)
+        example = {"labels": {"spelled": bound}, "value": 0.5, "ts": 1}
+        store.redis.hset(examples, field, json.dumps(example))
+    store.redis.sadd(store.keyset("histogram"), key)
+    body = metrics.render(openmetrics=True)
+    assert 'app_h_bucket{le="1"} 1 # {spelled="1"} 0.5 1\n' in body
+    assert "app_h_count 1\n" in body
+
+
 def test_numbers_are_stored_as_text(no_default_labels, monkeypatch):
     monkeypatch.setattr("time.time", lambda: 120.0)
     registry = fresh()
@@ -193,7 +210,7 @@ def test_unknown_layout_stops_everything(layout, shown):
         lambda: store.prune(2**40),
         lambda: store.prune_expired(2**40),
         lambda: store.forget("app_c"),
-        lambda: registry()._collect(120, strict=True),
+        lambda: registry().collect(120, strict=True),
     ):
         with pytest.raises(definition.MetricsError, match=f"{shown}.* 1\\b"):
             read()

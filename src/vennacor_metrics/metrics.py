@@ -10,7 +10,7 @@ import socket
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import wraps
@@ -392,8 +392,52 @@ class Metrics:
             self._storage = Storage(client, self.options.prefix)
         return self._storage
 
-    def render(self) -> str:
-        return "".join(map(exposition.render, self.storage().families())) or "\n"
+    def render(self, *, scope: str | None = None, openmetrics: bool = False, prometheus_client: bool = False) -> str:
+        return "".join(self.iter_render(scope=scope, openmetrics=openmetrics, prometheus_client=prometheus_client))
+
+    def iter_render(self, *, scope: str | None = None, openmetrics: bool = False,
+                    prometheus_client: bool = False) -> Iterator[str]:
+        if scope not in (None, "shared", "local"):
+            raise ValueError(f"Unknown metrics scope [{scope}].")
+        include_client = prometheus_client and scope == "local"
+        if include_client:
+            from .prometheus import render_registry
+        store = self.storage()
+
+        def chunks():
+            families = store.families(exemplars=openmetrics, scope=scope) if scope else store.families(exemplars=openmetrics)
+            local_names = set()
+            empty = True
+            for family in families:
+                local_names.add(family["name"])
+                empty = False
+                yield exposition.render(family, openmetrics)
+            if include_client:
+                ending = render_registry(local_names, openmetrics, self.logger).decode()
+            else:
+                ending = "# EOF\n" if openmetrics else ""
+            if ending or empty:
+                yield ending or "\n"
+
+        return chunks()
+
+    def prune(self, older_than: timedelta) -> int:
+        if older_than <= timedelta(0):
+            raise ValueError("The prune window must be positive.")
+        return self.storage().prune(int(time.time() - older_than.total_seconds()))
+
+    def forget(self, name: str) -> bool:
+        return self.storage().forget(self._stored_name(name))
+
+    def wipe(self) -> None:
+        self.storage().wipe()
+
+    def _stored_name(self, name: str) -> str:
+        namespace = self.options.namespace
+        prefix = f"{namespace}_" if namespace else ""
+        if prefix and name.startswith(prefix) and any(name == stored for stored, _, _ in self.storage().metric_keys()):
+            return name
+        return prefix + name
 
     @staticmethod
     def bounded(value, allowed, other="other"):
@@ -488,16 +532,13 @@ class Metrics:
         self.counter("metrics_collect_failures_total", "Failed gauge collections", ["gauge"])
         return success
 
-    def collect(self, at=None):
-        return self._collect(at, strict=False) or []
-
     def _prune_expired(self, at):
         try:
             self.storage().prune_expired(at)
         except MetricsError as error:
             return error
 
-    def _collect(self, at=None, *, strict):
+    def collect(self, at: float | None = None, *, strict: bool = False) -> list[str] | None:
         at = time.time() if at is None else at
         minute = int(at // 60)
         due = {name: g for name, g in self.gauges.items() if g.callback and minute % g.every == 0}
@@ -518,7 +559,7 @@ class Metrics:
                 return self.storage().lock(f"collect:{minute}", 120)
 
             if not (lock() if strict else self.guard.run(lock)):
-                return None
+                return None if strict else []
         success = self.define_collection_metrics()
         heartbeat = "metrics_collect_last_run_timestamp_seconds"
         if strict and not self._fake:
