@@ -405,7 +405,7 @@ class Metrics:
         store = self.storage()
 
         def chunks():
-            families = store.families(exemplars=openmetrics, scope=scope) if scope else store.families(exemplars=openmetrics)
+            families = store.families(exemplars=openmetrics, scope=scope)
             local_names = set()
             empty = True
             for family in families:

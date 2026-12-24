@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from enum import Enum
+from pathlib import Path
 
 import pytest
 
@@ -637,7 +638,7 @@ def test_clear_retains_definition_for_new_reader(scrape):
     assert 'app_queue_depth{queue="b"} 5' in scrape()
     metrics.clear("queue_depth")
     code = "from tests.conftest import metrics; print(metrics.render(), end='')"
-    output = subprocess.check_output([sys.executable, "-c", code], text=True)
+    output = subprocess.check_output([sys.executable, "-c", code], text=True, cwd=Path(__file__).parents[1])
     assert output == "# HELP app_queue_depth Queued\n# TYPE app_queue_depth gauge\n"
     store = metrics.storage()
     assert not store.redis.exists(store.series_key("app_queue_depth"))
