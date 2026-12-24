@@ -335,7 +335,6 @@ class Fake:
     def __init__(self, metrics: Metrics) -> None:
         self.metrics = metrics
         self.records: list[tuple[str, str, dict[str, str], Any]] = []
-        self.http_in_flight = 0
 
     def __enter__(self) -> Self:
         self.metrics._fake = self
