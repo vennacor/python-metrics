@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from .metrics import Buffer, Metrics, PartialSnapshot
 
@@ -23,7 +24,8 @@ _limit = 10_000
 _counts: Counter[str] = Counter()
 _lock = threading.Lock()
 _writer = None
-_sampled: dict[str, Any] = {}
+_owner_lock = threading.RLock()
+_sampled: WeakKeyDictionary[Metrics, tuple[int, Any, Any]] = WeakKeyDictionary()
 
 
 def instrument_celery(metrics: Metrics, *, queue: bool = True, schedule: bool = False,
@@ -32,11 +34,13 @@ def instrument_celery(metrics: Metrics, *, queue: bool = True, schedule: bool = 
                       on_finish: Callable[[Any, str], None] | None = None) -> None:
     import celery
 
-    if metrics is _metrics:
-        return
     options = SimpleNamespace(queue=queue, schedule=schedule, queue_backlog=tuple(queue_backlog), buffer=buffer)
-    define(metrics, options)
-    connect(metrics, options, on_start, on_finish)
+    with _owner_lock:
+        if metrics is _metrics:
+            define(metrics, _options)
+            return
+        define(metrics, options)
+        connect(metrics, options, on_start, on_finish)
 
 
 def _check_owner(metrics):
@@ -45,41 +49,43 @@ def _check_owner(metrics):
 
 
 def define(metrics, options) -> None:
-    _check_owner(metrics)
-    long = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900]
-    if options.queue:
-        metrics.gauge("queue_jobs_in_progress", "Celery tasks currently running", ["process", "queue"], expires=timedelta(seconds=30))
-        metrics.counter("queue_jobs_rejected_total", "Rejected or unknown Celery messages", ["queue", "reason"])
-        metrics.histogram("queue_job_duration_seconds", "Queue job duration", ["queue", "job_class", "status"], long)
-        metrics.histogram("queue_job_wait_seconds", "Time from dispatch to the first attempt", ["queue", "job_class"], [1, 5, 10, 30, 60, 300, 900, 3600])
-    if options.schedule:
-        metrics.histogram("schedule_task_duration_seconds", "Scheduled task duration", ["task"], long)
-        metrics.counter("schedule_task_runs_total", "Scheduled task runs", ["task", "status"])
-        metrics.gauge("schedule_task_last_success_timestamp_seconds", "Unix time of the last successful run", ["task"])
-    if options.queue_backlog:
-        up = metrics.gauge("queue_backlog_sample_up", "Whether the queue backlog was sampled", ["connection", "queue"])
-        size = metrics.gauge("queue_size", "Jobs on the queue", ["connection", "queue", "state"])
-        age = metrics.gauge("queue_oldest_pending_job_age_seconds", "Age of the oldest pending job", ["connection", "queue"])
-        up.collect(lambda: _backlog()[2])
-        size.collect(lambda: _backlog()[0])
-        age.collect(lambda: _backlog()[1])
+    with _owner_lock:
+        _check_owner(metrics)
+        long = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900]
+        if options.queue:
+            metrics.gauge("queue_jobs_in_progress", "Celery tasks currently running", ["process", "queue"], expires=timedelta(seconds=30))
+            metrics.counter("queue_jobs_rejected_total", "Rejected or unknown Celery messages", ["queue", "reason"])
+            metrics.histogram("queue_job_duration_seconds", "Queue job duration", ["queue", "job_class", "status"], long)
+            metrics.histogram("queue_job_wait_seconds", "Time from dispatch to the first attempt", ["queue", "job_class"], [1, 5, 10, 30, 60, 300, 900, 3600])
+        if options.schedule:
+            metrics.histogram("schedule_task_duration_seconds", "Scheduled task duration", ["task"], long)
+            metrics.counter("schedule_task_runs_total", "Scheduled task runs", ["task", "status"])
+            metrics.gauge("schedule_task_last_success_timestamp_seconds", "Unix time of the last successful run", ["task"])
+        if options.queue_backlog:
+            up = metrics.gauge("queue_backlog_sample_up", "Whether the queue backlog was sampled", ["connection", "queue"])
+            size = metrics.gauge("queue_size", "Jobs on the queue", ["connection", "queue", "state"])
+            age = metrics.gauge("queue_oldest_pending_job_age_seconds", "Age of the oldest pending job", ["connection", "queue"])
+            up.collect(lambda: _backlog(metrics, options)[2])
+            size.collect(lambda: _backlog(metrics, options)[0])
+            age.collect(lambda: _backlog(metrics, options)[1])
 
 
 def connect(metrics, options, on_start=None, on_finish=None) -> None:
     global _metrics, _options, _on_start, _on_finish
     from celery import signals
 
-    _check_owner(metrics)
-    signals.before_task_publish.connect(_published, dispatch_uid="vennacor_metrics")
-    signals.task_prerun.connect(_prerun, dispatch_uid="vennacor_metrics")
-    signals.task_received.connect(_received, dispatch_uid="vennacor_metrics")
-    signals.task_failure.connect(_failure, dispatch_uid="vennacor_metrics")
-    signals.task_revoked.connect(_revoked, dispatch_uid="vennacor_metrics")
-    signals.task_rejected.connect(_rejected, dispatch_uid="vennacor_metrics")
-    signals.task_unknown.connect(_rejected, dispatch_uid="vennacor_metrics")
-    signals.task_postrun.connect(_postrun, dispatch_uid="vennacor_metrics")
-    _options, _on_start, _on_finish = options, on_start, on_finish
-    _metrics = metrics
+    with _owner_lock:
+        _check_owner(metrics)
+        signals.before_task_publish.connect(_published, dispatch_uid="vennacor_metrics")
+        signals.task_prerun.connect(_prerun, dispatch_uid="vennacor_metrics")
+        signals.task_received.connect(_received, dispatch_uid="vennacor_metrics")
+        signals.task_failure.connect(_failure, dispatch_uid="vennacor_metrics")
+        signals.task_revoked.connect(_revoked, dispatch_uid="vennacor_metrics")
+        signals.task_rejected.connect(_rejected, dispatch_uid="vennacor_metrics")
+        signals.task_unknown.connect(_rejected, dispatch_uid="vennacor_metrics")
+        signals.task_postrun.connect(_postrun, dispatch_uid="vennacor_metrics")
+        _options, _on_start, _on_finish = options, on_start, on_finish
+        _metrics = metrics
 
 
 def _published(headers=None, **_):
@@ -88,10 +94,11 @@ def _published(headers=None, **_):
 
 
 def _after_fork():
-    global _lock, _writer
+    global _lock, _owner_lock, _writer
     _running.clear()
     _counts.clear()
     _lock = threading.Lock()
+    _owner_lock = threading.RLock()
     _writer = None
 
 
@@ -194,7 +201,7 @@ def _prerun(task_id=None, task=None, **_):
             started = _on_start()
         except Exception:
             finish = None
-            _report_hook()
+            _report_hook("start")
     request._metrics_run = (start, buffer, token, started, finish)
 
     if _options.queue:
@@ -234,7 +241,7 @@ def _postrun(task_id=None, task=None, state=None, **_):
             try:
                 finish(started, task.name)
             except Exception:
-                _report_hook()
+                _report_hook("finish")
         if entry and state in STATUS:
             _metrics.observe("queue_job_duration_seconds", duration, queue=_queue(task.request), job_class=task.name, status=STATUS[state])
         if _options.schedule and task.request.get("celery_beat_task") and state in ("SUCCESS", "FAILURE"):
@@ -250,8 +257,8 @@ def _postrun(task_id=None, task=None, state=None, **_):
             _metrics._close(buffer)
 
 
-def _report_hook():
-    if _metrics.guard.once("celery:hook", 3600):
+def _report_hook(hook):
+    if _metrics.guard.once(f"celery:{hook}_hook", 3600):
         _metrics.logger.exception("Celery metrics hook failed.")
 
 
@@ -259,14 +266,15 @@ def _queue(request):
     return (request.delivery_info or {}).get("routing_key") or "celery"
 
 
-def _backlog():
+def _backlog(metrics, options):
     from celery import current_app
 
     minute = int(time.time() // 60)
-    if _sampled.get("minute") == minute:
-        return _sampled["rows"]
+    cached = _sampled.get(metrics)
+    if cached and cached[:2] == (minute, options):
+        return cached[2]
     sizes, ages, sampled = [], [], set()
-    queues = _options.queue_backlog
+    queues = options.queue_backlog
     try:
         with current_app.connection_for_read() as connection:
             redis = connection.transport.driver_type == "redis"
@@ -282,16 +290,16 @@ def _backlog():
                         ages.append((age, labels))
                     sampled.add(queue)
                 except Exception:
-                    if _metrics.guard.once(f"backlog:{queue}", 3600):
-                        _metrics.logger.exception("Could not read the backlog of queue [%s].", queue)
+                    if metrics.guard.once(f"backlog:{queue}", 3600):
+                        metrics.logger.exception("Could not read the backlog of queue [%s].", queue)
     except Exception:
-        if _metrics.guard.once("backlog:connection", 3600):
-            _metrics.logger.exception("Could not open the backlog connection.")
+        if metrics.guard.once("backlog:connection", 3600):
+            metrics.logger.exception("Could not open the backlog connection.")
     if any(queue not in sampled for queue in queues):
         sizes, ages = PartialSnapshot(sizes), PartialSnapshot(ages)
     status = [(int(queue in sampled), {"connection": "celery", "queue": queue}) for queue in queues]
     rows = sizes, ages, status
-    _sampled.update(minute=minute, rows=rows)
+    _sampled[metrics] = minute, options, rows
     return rows
 
 

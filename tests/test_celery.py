@@ -218,6 +218,79 @@ def test_one_registry_owns_celery():
     assert (receivers(), dict(vars(celery))) == before
 
 
+def test_only_one_of_two_racing_registries_is_accepted(unowned, monkeypatch):
+    connect_signal = signals.before_task_publish.connect
+
+    def slow(*args, **kwargs):
+        time.sleep(0.1)
+        return connect_signal(*args, **kwargs)
+
+    monkeypatch.setattr(signals.before_task_publish, "connect", slow)
+    accepted, rejected = [], []
+
+    def claim(registry):
+        try:
+            instrument_celery(registry)
+            accepted.append(registry)
+        except ValueError:
+            rejected.append(registry)
+
+    threads = [Thread(target=claim, args=(Metrics(name),)) for name in ("one", "two")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert len(accepted) == len(rejected) == 1
+    assert celery._metrics is accepted[0]
+    assert not rejected[0].definitions
+
+
+def test_instrumenting_after_connect_defines_from_the_options_in_use(unowned):
+    registry, live, start, finish = fresh(), options(queue_backlog=[]), Mock(), Mock()
+    connect(registry, live, start, finish)
+    instrument_celery(registry, queue=False, queue_backlog=["ignored"])
+    assert {"queue_job_duration_seconds", "schedule_task_runs_total"} <= set(registry.definitions)
+    assert "queue_size" not in registry.definitions
+    assert (celery._options, celery._on_start, celery._on_finish) == (live, start, finish)
+
+
+def test_backlog_collectors_keep_their_registry_and_options(unowned, monkeypatch):
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.transport.driver_type = "redis"
+    connection.channel.return_value.__enter__.return_value._size.return_value = 5
+    monkeypatch.setattr(current_app, "connection_for_read", lambda: connection)
+    monkeypatch.setattr(celery, "_oldest_age", lambda *args: 0)
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def sampled(registry):
+        return {labels["queue"] for name in ("queue_size", "queue_oldest_pending_job_age_seconds", "queue_backlog_sample_up")
+                for _, labels in registry.gauges[name].callback()}
+
+    first, second = fresh(), fresh()
+    live = options(queue_backlog=["first"])
+    with monkeypatch.context() as patch:
+        patch.setattr(signals.task_postrun, "connect", Mock(side_effect=RuntimeError))
+        define(first, live)
+        with pytest.raises(RuntimeError):
+            connect(first, live)
+    assert sampled(first) == {"first"}
+    instrument_celery(second, queue_backlog=["second"])
+    assert sampled(second) == {"second"}
+    assert sampled(first) == {"first"}
+    assert connection.__enter__.call_count == 2
+    live.queue_backlog = ["changed"]
+    now += 60
+    assert sampled(first) == {"changed"}
+
+    connection.__enter__.side_effect = ConnectionError
+    now += 60
+    second.guard.once("backlog:connection", 3600)
+    sampled(first)
+    assert "backlog:connection" in first.guard.until
+
+
 def test_owner_can_connect_again(restore):
     before = receivers()
     live = options()
@@ -325,6 +398,16 @@ def test_failing_hook_keeps_the_job_metrics(restore, scrape, caplog, failing, bu
     assert caplog.text.count("Celery metrics hook failed.") == 1
 
 
+def test_each_failing_hook_is_logged_once(restore, caplog):
+    connect(metrics, options(), Mock(side_effect=[ValueError("first"), None, ValueError("second"), None]),
+            Mock(side_effect=RuntimeError("finish")))
+    for i in range(4):
+        t = task(i)
+        prerun(t)
+        postrun(t)
+    assert [r.exc_info[0] for r in caplog.records] == [ValueError, RuntimeError]
+
+
 def test_postrun_in_another_context_sends_the_buffer(restore, scrape):
     metrics.counter("inside_total", "Inside")
     connect(metrics, options(buffer=True))
@@ -411,3 +494,38 @@ def test_child_starts_with_no_running_jobs():
         assert len(celery._running) == 1 and celery._writer is writer
     """)
     assert 'job_class="tests.job",status="processed"} 1' in metrics.render()
+
+
+@requires_fork
+@pytest.mark.parametrize("module, lock, call", [("celery", "_owner_lock", "instrument_celery"), ("http_clients", "_lock", "instrument_http_clients")])
+def test_child_can_instrument_while_the_parent_does(module, lock, call):
+    run_script(f"""
+        from vennacor_metrics import {module} as module
+
+        module._metrics = None
+        locked, release = threading.Event(), threading.Event()
+
+        def hold():
+            with module.{lock}:
+                locked.set()
+                release.wait(10)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert locked.wait(5)
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                signal.alarm(5)
+                module.{call}(registry)
+                assert module._metrics is registry
+                status = 0
+            finally:
+                os._exit(status)
+        try:
+            finish(pid)
+        finally:
+            release.set()
+            holder.join(5)
+    """)
