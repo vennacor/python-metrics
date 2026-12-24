@@ -122,7 +122,7 @@ An unknown event counts as `other`.
 
 Recording does not raise when Redis is down. The first failure is logged, and recording pauses for 30 seconds. Definition and label errors, writes over the series limit and conflicts with the schema in Redis are logged once an hour per message, and the call is dropped.
 
-With `strict=True`, or inside `fake()`, definition and label errors raise `MetricsError`. With `strict=True`, a write outside a buffer also raises for the series limit and for schema conflicts. A buffer logs those two when it closes, and `fake()` does not check them.
+With `strict=True`, or inside `fake()`, definition and label errors raise `MetricsError`. With `strict=True`, a write outside a buffer also raises for the series limit and for schema conflicts. A buffer logs those two when it closes, but a write that sends it early, at 1,000 entries, can still raise. `fake()` does not check them.
 
 Dropped writes are counted in `shop_metrics_dropped_writes_total{reason}` and Redis connection errors in `shop_metrics_storage_errors_total`, sent with the next write that works. The reasons are `redis_unavailable`, `series_limit`, `schema_conflict`, `invalid` and `asgi_overload`.
 
