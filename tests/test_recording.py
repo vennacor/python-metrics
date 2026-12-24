@@ -611,6 +611,15 @@ def test_bad_buckets_are_reported_when_a_histogram_is_defined(bounds, caplog):
     assert caplog.text.count("buckets must be finite numbers") == 2
 
 
+@pytest.mark.parametrize("values", [["1", None], ["1", "x"], [1, 10**400]])
+def test_bucket_iterators_that_fail_are_reported_when_a_histogram_is_defined(values):
+    for option in (lambda bounds: {"histogram_buckets": bounds}, lambda bounds: {"buckets": {"h": bounds}}):
+        registry = fresh(**option(float(value) for value in values), strict=True)
+        for _ in range(2):
+            with pytest.raises(MetricsError, match="buckets must be finite numbers"):
+                registry.histogram("h", "H")
+
+
 def test_missing_bucket_override_uses_the_next_buckets():
     registry = fresh(buckets={"h": None, "own": None}, histogram_buckets=[1, 2])
     assert registry.histogram("h", "H").buckets == (1, 2)

@@ -12,9 +12,13 @@ SERIES_LIMITS: Mapping[str, int] = MappingProxyType({"http_request_duration_seco
 
 def _frozen(bounds: Any) -> Any:
     try:
-        return tuple(bounds)
+        values = iter(bounds)
     except TypeError:
         return bounds
+    try:
+        return tuple(values)
+    except (TypeError, ValueError, OverflowError):
+        return (None,)
 
 
 @dataclass
