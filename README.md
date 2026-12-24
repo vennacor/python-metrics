@@ -120,7 +120,9 @@ An unknown event counts as `other`.
 
 ### Errors
 
-Recording does not raise when Redis is down. The first failure is logged, and recording pauses for 30 seconds. Definition and label errors, writes over the series limit and conflicts with the schema in Redis are logged once an hour per message, and the call is dropped. With `strict=True`, or inside `fake()`, they raise `MetricsError`.
+Recording does not raise when Redis is down. The first failure is logged, and recording pauses for 30 seconds. Definition and label errors, writes over the series limit and conflicts with the schema in Redis are logged once an hour per message, and the call is dropped.
+
+With `strict=True`, or inside `fake()`, definition and label errors raise `MetricsError`. With `strict=True`, a write outside a buffer also raises for the series limit and for schema conflicts. A buffer logs those two when it closes, and `fake()` does not check them.
 
 Dropped writes are counted in `shop_metrics_dropped_writes_total{reason}` and Redis connection errors in `shop_metrics_storage_errors_total`, sent with the next write that works. The reasons are `redis_unavailable`, `series_limit`, `schema_conflict`, `invalid` and `asgi_overload`.
 
@@ -181,7 +183,7 @@ def collect_metrics():
     metrics.collect()
 ```
 
-A lock in Redis makes each minute run once, however many processes call it. Each result replaces the gauge's previous series. `collect()` logs a failed gauge and counts it in `shop_metrics_collect_failures_total{gauge}`. It returns the names of the gauges that were due, or an empty list when another process already took the minute.
+A lock in Redis makes each minute run once, however many processes call it. Each result replaces the gauge's previous series. `collect()` logs a failed gauge and counts it in `shop_metrics_collect_failures_total{gauge}`. It returns the names of the gauges that were due, or an empty list when another process already took the minute or Redis is unavailable.
 
 For a cron script, `metrics.collect(strict=True)` raises `MetricsError` when a gauge fails and lets Redis errors through. It returns `None` when another process already took the minute.
 
@@ -286,20 +288,26 @@ class MetricsMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         start = time.perf_counter()
-        status = 500
+        status = None
         recorded = False
 
         def record():
             nonlocal recorded
+            if recorded:
+                return
             recorded = True
             method = metrics.bounded(scope["method"], METHODS, "OTHER")
-            request_seconds.observe(time.perf_counter() - start, method=method, route=route_template(scope), status=status)
+            request_seconds.observe(time.perf_counter() - start, method=method, route=route_template(scope), status=status or 500)
 
         async def send_timed(message):
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
-            await send(message)
+            try:
+                await send(message)
+            except OSError:
+                record()
+                raise
             if message["type"] == "http.response.body" and not message.get("more_body"):
                 record()
 
@@ -308,13 +316,13 @@ class MetricsMiddleware:
             try:
                 await self.app(scope, receive, send_timed)
             except ClientDisconnect:
+                status = status or 499
                 raise
             except Exception:
                 status = 500
                 raise
             finally:
-                if not recorded:
-                    record()
+                record()
 
 
 app = FastAPI()
@@ -341,7 +349,7 @@ def show_metrics():
 - Add this middleware last, so that it wraps the others.
 - `/metrics` is a plain `def` route because `render()` blocks on Redis.
 - `route` is the path template. Only FastAPI path operations have one. Everything else counts as `unmatched`, including `/docs`, static files and unknown URLs, so a URL cannot create a series. A mounted sub-app gives its own path, without the mount path.
-- A request that raises counts as status 500, and the exception still reaches the server. If the client disconnects, the status already sent counts.
+- A request that raises counts as status 500, and the exception still reaches the server. If the client disconnects, the status already sent counts, or 499 when no response had started.
 - The duration ends with the last byte of the response, so it includes streaming and leaves out background tasks. Metrics recorded in a background task are sent when the task ends.
 - FastAPI does not document `effective_route_context`. Without it, a route from `include_router` loses its prefix on recent versions.
 

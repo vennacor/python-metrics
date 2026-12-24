@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 import pytest
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
@@ -113,34 +113,44 @@ def test_streams_are_timed_to_the_last_chunk(example, scrape):
     assert "shop_chunks_total 2" in body
 
 
-def test_client_disconnect_keeps_the_sent_status(example, scrape):
+@pytest.mark.parametrize("path, status", [("/stream", 200), ("/plain", 200), ("/upload", 499)])
+def test_client_disconnects(example, scrape, path, status):
     app = example["app"]
 
-    @app.get("/left")
-    async def left():
+    @app.get("/stream")
+    async def stream():
         async def chunks():
             yield "a"
             yield "b"
 
         return StreamingResponse(chunks())
 
+    @app.get("/plain")
+    async def plain():
+        return {}
+
+    @app.get("/upload")
+    async def upload(request: Request):
+        await request.body()
+
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1", "method": "GET",
-        "scheme": "http", "path": "/left", "raw_path": b"/left", "query_string": b"", "root_path": "", "headers": [],
+        "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": [],
         "client": ("test", 1), "server": ("test", 80), "state": {},
     }
 
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.disconnect"}
 
     async def send(message):
         if message["type"] == "http.response.body":
             raise OSError("client left")
 
-    with pytest.raises(ClientDisconnect):
+    with pytest.raises((ClientDisconnect, OSError)):
         asyncio.run(app(scope, receive, send))
 
-    assert 'count{method="GET",route="/left",status="200"} 1' in scrape(TestClient(app))
+    body = scrape(TestClient(app))
+    assert re.findall(rf'count{{method="GET",route="{path}",status="(\d+)"}} (\d+)', body) == [(str(status), "1")]
 
 
 def test_failed_background_task_keeps_the_sent_status(example, scrape):
