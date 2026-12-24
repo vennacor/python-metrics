@@ -10,12 +10,12 @@ import socket
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import wraps
 from threading import Lock, RLock
-from typing import Any, SupportsFloat
+from typing import Any, Literal, Self, SupportsFloat, TypeVar, overload
 from weakref import WeakSet
 
 import redis
@@ -31,6 +31,10 @@ if sys.version_info >= (3, 12):
     from inspect import iscoroutinefunction
 else:
     from asyncio import iscoroutinefunction
+
+
+Func = TypeVar("Func", bound=Callable[..., Any])
+Value = TypeVar("Value")
 
 
 def sample_value(name, value):
@@ -243,7 +247,7 @@ class MetricContext(contextlib.ContextDecorator):
     async def __aexit__(self, *exc):
         return self.__exit__(*exc)
 
-    def __call__(self, func):
+    def __call__(self, func: Func) -> Func:
         if not iscoroutinefunction(func):
             return super().__call__(func)
 
@@ -252,21 +256,21 @@ class MetricContext(contextlib.ContextDecorator):
             with self._recreate_cm():
                 return await func(*args, **kwargs)
 
-        return timed
+        return timed  # type: ignore[return-value]
 
 
 class Timer(MetricContext):
-    def __init__(self, record):
+    def __init__(self, record: Callable[[float], None]) -> None:
         self.record = record
 
-    def _recreate_cm(self):
+    def _recreate_cm(self) -> Timer:
         return Timer(self.record)
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.start = time.perf_counter()
         return self
 
-    def __exit__(self, exc_type, *_):
+    def __exit__(self, exc_type: type[BaseException] | None, *_: object) -> Literal[False]:
         try:
             self.record(time.perf_counter() - self.start)
         except MetricsError:
@@ -327,16 +331,16 @@ class PendingGauge:
 
 
 class Fake:
-    def __init__(self, metrics):
+    def __init__(self, metrics: Metrics) -> None:
         self.metrics = metrics
-        self.records = []
+        self.records: list[tuple[str, str, dict[str, str], Any]] = []
         self.http_in_flight = 0
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.metrics._fake = self
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.metrics._fake = None
 
     def _matching(self, command, name, labels):
@@ -345,27 +349,27 @@ class Fake:
         wanted = {k: cast(v) for k, v in labels.items()}
         return [r for r in self.records if r[0] == command and r[1] == name and wanted.items() <= r[2].items()]
 
-    def assert_incremented(self, name, by=None, /, **labels):
+    def assert_incremented(self, name: str, by: float | None = None, /, **labels: object) -> None:
         matches = self._matching("inc", name, labels)
         assert matches, f"Metric [{name}] was not incremented with {labels or 'any labels'}."
         if by is not None:
             total = sum(r[3] for r in matches)
             assert total == by, f"Metric [{name}] was incremented by {total}, not {by}."
 
-    def assert_set(self, name, value, /, **labels):
+    def assert_set(self, name: str, value: float, /, **labels: object) -> None:
         values = [r[3] for r in self._matching("set", name, labels)]
         assert value in values, f"Metric [{name}] was not set to {value}; it was set to {values}."
 
-    def assert_observed(self, name, times=None, /, **labels):
+    def assert_observed(self, name: str, times: int | None = None, /, **labels: object) -> None:
         matches = self._matching("observe", name, labels)
         assert matches, f"Metric [{name}] was not observed with {labels or 'any labels'}."
         if times is not None:
             assert len(matches) == times, f"Metric [{name}] was observed {len(matches)} times, not {times}."
 
-    def assert_removed(self, name, /, **labels):
+    def assert_removed(self, name: str, /, **labels: object) -> None:
         assert self._matching("remove", name, labels), f"Metric [{name}] was not removed with {labels or 'any labels'}."
 
-    def assert_nothing_recorded(self):
+    def assert_nothing_recorded(self) -> None:
         assert not self.records, f"Expected no metrics, recorded {[r[1] for r in self.records]}."
 
 
@@ -400,17 +404,17 @@ class Metrics:
         )
         self._setup(options, logger or logging.getLogger("vennacor_metrics"))
 
-    def _setup(self, options, logger):
+    def _setup(self, options: Any, logger: logging.Logger) -> None:
         self.options = options
         self.logger = logger
-        self.definitions = {}
-        self.gauges = {}
+        self.definitions: Any = {}
+        self.gauges: dict[str, Any] = {}
         self.guard = Guard(logger)
         self.writer = Writer(self)
         self.background = BackgroundWriter(self)
-        self._buffer = contextvars.ContextVar("vennacor_metrics_buffer", default=None)
-        self._storage = None
-        self._fake = None
+        self._buffer: contextvars.ContextVar[Buffer | None] = contextvars.ContextVar("vennacor_metrics_buffer", default=None)
+        self._storage: Storage | None = None
+        self._fake: Fake | None = None
 
     def storage(self):
         if self._storage is None:
@@ -469,14 +473,14 @@ class Metrics:
         return prefix + name
 
     @staticmethod
-    def bounded(value, allowed, other="other"):
+    def bounded(value: Value, allowed: Container[Any] | Callable[[Value], object], other: str = "other") -> Value | str:
         accepted = allowed(value) if callable(allowed) else value in allowed
         return value if accepted else other
 
     def counter(self, name: str, help: str, labels: Iterable[str] = ()) -> CounterHandle:
         return self._define("counter", name, help, labels, factory=CounterHandle, _registry=self)
 
-    def process_id(self):
+    def process_id(self) -> str:
         identity = self.options.process_id
         if identity is None:
             return f"{socket.gethostname()}:{os.getpid()}"
@@ -538,7 +542,8 @@ class Metrics:
         return Fake(self)
 
     @contextlib.contextmanager
-    def buffered(self, *, background: bool = False, write=None):
+    def buffered(self, *, background: bool = False,
+                 write: Callable[[list[Any]], Iterable[Exception]] | None = None) -> Iterator[Buffer]:
         buffer = Buffer(self, (lambda writes: self.background.submit(writes, write)) if background else write)
         token = self._buffer.set(buffer)
         try:
@@ -571,6 +576,12 @@ class Metrics:
             self.storage().prune_expired(at)
         except MetricsError as error:
             return error
+
+    @overload
+    def collect(self, at: float | None = None, *, strict: Literal[False] = False) -> list[str]: ...
+
+    @overload
+    def collect(self, at: float | None = None, *, strict: bool) -> list[str] | None: ...
 
     def collect(self, at: float | None = None, *, strict: bool = False) -> list[str] | None:
         at = time.time() if at is None else at

@@ -6,20 +6,22 @@ from .definition import LABEL
 from .storage import encode
 
 
-def opentelemetry():
+def opentelemetry() -> dict[str, str] | None:
     from opentelemetry import trace
 
     context = trace.get_current_span().get_span_context()
     if context.is_valid:
         return {"trace_id": format(context.trace_id, "032x")}
+    return None
 
 
-def sentry():
+def sentry() -> dict[str, str] | None:
     import sentry_sdk
 
     span = sentry_sdk.get_current_span()
     if span and re.fullmatch(r"[0-9a-fA-F]{32}", span.trace_id):
         return {"trace_id": span.trace_id.lower()}
+    return None
 
 
 def capture(provider: Callable[[], dict[str, str] | None], value) -> str | None:

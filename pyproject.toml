@@ -24,6 +24,8 @@ dev = [
     "prometheus-client>=0.26.0",
     "opentelemetry-api>=1.46.1",
     "mypy>=2.4.1",
+    "fastapi>=0.168.4",
+    "httpx2>=2.18.2",
 ]
 
 [build-system]
